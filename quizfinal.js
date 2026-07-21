@@ -9,7 +9,53 @@
 document.addEventListener("DOMContentLoaded", () => {
     const params = new URLSearchParams(window.location.search);
     const type = params.get("type") || "read";
-  
+  let currentUserId = null;
+(async () => {
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) {
+    window.location.href = "login.html";
+    return;
+  }
+  currentUserId = session.user.id;
+})();
+async function callStutterModel(audioBlob) {
+  try {
+    const formData = new FormData();
+    formData.append("files", audioBlob, "recording.webm");
+
+    const uploadResponse = await fetch(
+      "https://hargunk-fluentme-ml-backend.hf.space/gradio_api/upload",
+      { method: "POST", body: formData }
+    );
+    const uploadedPaths = await uploadResponse.json();
+    const filePath = uploadedPaths[0];
+
+    const submitResponse = await fetch(
+      "https://hargunk-fluentme-ml-backend.hf.space/gradio_api/call/predict_stutter",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          data: [{ path: filePath, meta: { _type: "gradio.FileData" } }]
+        })
+      }
+    );
+    const { event_id } = await submitResponse.json();
+
+    const resultResponse = await fetch(
+      `https://hargunk-fluentme-ml-backend.hf.space/gradio_api/call/predict_stutter/${event_id}`
+    );
+    const resultText = await resultResponse.text();
+
+    const dataLine = resultText.split("\n").find(line => line.startsWith("data:"));
+    const resultJson = JSON.parse(dataLine.replace("data:", "").trim());
+
+    return resultJson[0];
+  } catch (err) {
+    console.error("Stutter model call failed:", err);
+    return null;
+  }
+}
     // question sets (same as before)
     const questionSets = {
       read: [
@@ -163,18 +209,32 @@ document.addEventListener("DOMContentLoaded", () => {
       sourceNode.connect(scriptNode);
       scriptNode.connect(audioContext.destination);
   
+      let smoothedRms = 0;
+      let isCurrentlyVoiced = false;
+      const smoothingFactor = 0.3; // higher = more responsive, lower = smoother
+      const voiceOnThreshold = 0.015;   // higher bar to START a voice segment
+      const voiceOffThreshold = 0.007;  // lower bar to END one (hysteresis gap)
+
       scriptNode.onaudioprocess = (event) => {
         const input = event.inputBuffer.getChannelData(0);
         const now = audioContext.currentTime;
-        // compute RMS
         let sum = 0;
         for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
-        const rms = Math.sqrt(sum / input.length);
-        rmsHistory.push({ t: now, rms });
-        // voice boolean
-        const voice = rms >= silenceThreshold;
-        voiceFrames.push({ t: (performance.now() - startTime) / 1000, rms, voice });
-        // compact history if too big
+        const rawRms = Math.sqrt(sum / input.length);
+
+        // Exponential moving average smooths out single-frame noise/dips
+        smoothedRms = smoothingFactor * rawRms + (1 - smoothingFactor) * smoothedRms;
+        rmsHistory.push({ t: now, rms: smoothedRms });
+
+        // Hysteresis: different thresholds for entering vs leaving "voiced" state,
+        // so a brief quiet consonant mid-word doesn't falsely end the segment.
+        if (!isCurrentlyVoiced && smoothedRms >= voiceOnThreshold) {
+          isCurrentlyVoiced = true;
+        } else if (isCurrentlyVoiced && smoothedRms < voiceOffThreshold) {
+          isCurrentlyVoiced = false;
+        }
+
+        voiceFrames.push({ t: (performance.now() - startTime) / 1000, rms: smoothedRms, voice: isCurrentlyVoiced });
         if (rmsHistory.length > 1000) rmsHistory.splice(0, 200);
       };
   
@@ -231,10 +291,11 @@ document.addEventListener("DOMContentLoaded", () => {
       const avgPause = pauseStats.avg; // seconds
   
       // stutter detection: repeated adjacent tokens + small prefix repeats
-      const stutterEvents = detectStutterEvents(transcript);
-      const stutterCount = stutterEvents.length;
+      // stutter detection: combine transcript-based + audio-based (catches what ASR smooths over)
+      const transcriptStutterEvents = detectStutterEvents(transcript);
+      const audioStutterResult = detectAudioBasedDisfluencies(voiceFrames);
+      const stutterCount = transcriptStutterEvents.length + audioStutterResult.count;
       const percentSyllablesStuttered = words > 0 ? Math.round((stutterCount / Math.max(1, words)) * 100 * 10) / 10 : 0;
-  
       // WER if reading (if reference available)
       const reference = questions[currentIndex].text || "";
       let wer = null;
@@ -248,6 +309,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const fluencyScore = computeFluencyScore({
         wpm, speakingTime, duration, pausesCount, avgPause, stutterCount, words
       });
+      console.log("DEBUG:", { wpm, speakingTime, duration, pausesCount, avgPause, stutterCount, words });
   
       // Display results
       resultsBox.style.display = "block";
@@ -261,7 +323,8 @@ document.addEventListener("DOMContentLoaded", () => {
       rFluency.textContent = `${fluencyScore} / 100`;
   
       // Save to localStorage
-      saveResults(type, {
+      // Save heuristic result immediately (instant feedback)
+      const resultPayload = {
         durationSeconds: Math.round(duration),
         speakingSeconds: Math.round(speakingTime),
         words,
@@ -273,10 +336,30 @@ document.addEventListener("DOMContentLoaded", () => {
         wer,
         fluencyScore,
         timestamp: Date.now()
-      });
-  
+      };
+      saveResults(type, resultPayload);
+
       // small visual: show transcript
       transcriptText.textContent = transcript || "—";
+
+      // Call the real trained model asynchronously; update display + save once it responds
+      rFluency.textContent += " (verifying with AI model...)";
+      const modelResult = await callStutterModel(audioBlob);
+
+      if (modelResult) {
+        const modelStutterDetected = modelResult.stutter_detected;
+        const modelConfidence = modelResult.confidence;
+
+        rFluency.textContent = `${fluencyScore} / 100 — AI check: ${modelStutterDetected ? "Stutter detected" : "Fluent"} (${Math.round(modelConfidence * 100)}% confidence)`;
+
+        saveSessionToSupabase(type, {
+          ...resultPayload,
+          modelStutterDetected,
+          modelConfidence
+        });
+      } else {
+        rFluency.textContent = `${fluencyScore} / 100 — (AI verification unavailable)`;
+      }
     }
   
     // Helpers ----------------------------------------------------
@@ -289,35 +372,63 @@ document.addEventListener("DOMContentLoaded", () => {
       let voiceCount = frames.reduce((c, f) => c + (f.voice ? 1 : 0), 0);
       return voiceCount * frameDt * 1000; // ms
     }
+    function getCleanVoiceSegments(frames, minSegmentDuration = 0.08, mergeGapMax = 0.15) {
+  if (!frames || frames.length === 0) return [];
+
+  // Step 1: build raw segments
+  const rawSegments = [];
+  let segStart = null;
+  for (let i = 0; i < frames.length; i++) {
+    const f = frames[i];
+    if (f.voice && segStart === null) {
+      segStart = f.t;
+    } else if (!f.voice && segStart !== null) {
+      rawSegments.push({ start: segStart, end: f.t });
+      segStart = null;
+    }
+  }
+  if (segStart !== null) {
+    const last = frames[frames.length - 1];
+    rawSegments.push({ start: segStart, end: last.t });
+  }
+
+  if (rawSegments.length === 0) return [];
+
+  // Step 2: merge segments separated by a very small gap — these are almost always
+  // brief dips in volume mid-word (quiet consonants), not real word boundaries.
+  const merged = [rawSegments[0]];
+  for (let i = 1; i < rawSegments.length; i++) {
+    const prev = merged[merged.length - 1];
+    const curr = rawSegments[i];
+    const gap = curr.start - prev.end;
+
+    if (gap <= mergeGapMax) {
+      prev.end = curr.end; // extend previous segment instead of adding a new one
+    } else {
+      merged.push({ ...curr });
+    }
+  }
+
+  // Step 3: discard anything still too short to be real speech (pure noise blips)
+  return merged
+    .filter(s => (s.end - s.start) >= minSegmentDuration)
+    .map(s => ({ start: s.start, end: s.end, duration: s.end - s.start }));
+}
   
     function analyzePauses(frames) {
-      // find silence segments between voice segments; treat voice boolean
-      if (!frames || frames.length === 0) return { count: 0, avg: 0 };
-      const minPause = 0.25; // seconds: threshold for counting a pause
-      let pauses = [];
-      let inSilence = false;
-      let silenceStart = 0;
-      for (let i = 0; i < frames.length; i++) {
-        const f = frames[i];
-        if (!f.voice && !inSilence) {
-          inSilence = true;
-          silenceStart = f.t;
-        } else if (f.voice && inSilence) {
-          inSilence = false;
-          const dur = f.t - silenceStart;
-          if (dur >= minPause) pauses.push(dur);
-        }
-      }
-      // if ended in silence
-      if (inSilence) {
-        const last = frames[frames.length-1];
-        const dur = last.t - silenceStart;
-        if (dur >= minPause) pauses.push(dur);
-      }
-      const avg = pauses.length ? pauses.reduce((a,b)=>a+b,0)/pauses.length : 0;
-      return { count: pauses.length, avg };
-    }
-  
+  const segments = getCleanVoiceSegments(frames);
+  if (segments.length === 0) return { count: 0, avg: 0 };
+
+  const minPause = 0.25;
+  const pauses = [];
+  for (let i = 1; i < segments.length; i++) {
+    const gap = segments[i].start - segments[i - 1].end;
+    if (gap >= minPause) pauses.push(gap);
+  }
+
+  const avg = pauses.length ? pauses.reduce((a, b) => a + b, 0) / pauses.length : 0;
+  return { count: pauses.length, avg };
+}
     function detectStutterEvents(transcript) {
       // crude but effective heuristics:
       // - repeated identical adjacent tokens: "the the"
@@ -343,6 +454,26 @@ document.addEventListener("DOMContentLoaded", () => {
       }
       return events;
     }
+    function detectAudioBasedDisfluencies(frames) {
+  const segments = getCleanVoiceSegments(frames);
+  if (segments.length < 2) return { count: 0, events: [] };
+
+  const shortBurstMax = 0.35;
+  const gapMax = 0.3;
+  const events = [];
+
+  for (let i = 1; i < segments.length; i++) {
+    const prev = segments[i - 1];
+    const curr = segments[i];
+    const gap = curr.start - prev.end;
+
+    if (prev.duration <= shortBurstMax && gap <= gapMax) {
+      events.push({ type: "audio_repetition_or_block", segmentIndex: i, prevDuration: prev.duration, gap });
+    }
+  }
+
+  return { count: events.length, events };
+}
   
     function countWords(text) {
       if (!text) return 0;
@@ -369,42 +500,70 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   
     function computeFluencyScore({ wpm, speakingTime, duration, pausesCount, avgPause, stutterCount, words }) {
-      // normalized components 0..1 where 1 is best
-      const idealWpm = 150; // rough
-      // wpm score: penalize big deviations
+      const isShortUtterance = words <= 2;
+
+      const idealWpm = 150;
       const wpmScore = 1 - Math.min(1, Math.abs(wpm - idealWpm) / 150);
-      // pause score: fewer pauses better
+
       const pauseScore = 1 - Math.min(1, (pausesCount * avgPause) / Math.max(0.5, speakingTime));
-      // stutter score: fewer stutters better
+
       const stutterScore = 1 - Math.min(1, stutterCount / Math.max(1, words));
-      // speaking ratio: prefer speaking time close to duration (little long silence)
+
       const speakingRatio = speakingTime / Math.max(0.1, duration);
       const speakingScore = Math.max(0, Math.min(1, speakingRatio));
-      // weighted average
-      const score = Math.round(
-        ((wpmScore * 0.30) + (stutterScore * 0.35) + (pauseScore * 0.20) + (speakingScore * 0.15)) * 100
-      );
+
+      let score;
+      if (isShortUtterance) {
+        score = Math.round(((stutterScore * 0.7) + (pauseScore * 0.3)) * 100);
+      } else {
+        score = Math.round(
+          ((wpmScore * 0.30) + (stutterScore * 0.35) + (pauseScore * 0.20) + (speakingScore * 0.15)) * 100
+        );
+      }
+
       return Math.max(0, Math.min(100, score));
     }
   
     function saveResults(skillType, result) {
-      // update per-skill scores (we use fluencyScore as the skill score)
-      let scores = JSON.parse(localStorage.getItem("scores")) || { read:0, word:0, tongue:0, question:0, photo:0, numbers:0 };
-      scores[skillType] = Math.round(result.fluencyScore);
-      localStorage.setItem("scores", JSON.stringify(scores));
-  
-      // update overview
-      const overview = JSON.parse(localStorage.getItem("overview") || "{}");
-      overview.samples = (overview.samples || 0) + 1;
-      overview.timeSpentSeconds = (overview.timeSpentSeconds || 0) + (result.durationSeconds || 0);
-      // update rolling accuracy/fluency averages
-      overview.accuracy = (overview.accuracy || 0) * (overview.samples - 1) / overview.samples + ((result.wer !== null ? Math.round((1-result.wer)*100) : 0) / overview.samples);
-      overview.fluency = (overview.fluency || 0) * (overview.samples - 1) / overview.samples + (result.fluencyScore / overview.samples);
-      overview.maxStutterLikelihood = Math.max(overview.maxStutterLikelihood || 0, (result.stutterCount / Math.max(1,result.words)) || 0);
-      overview.streak = overview.streak || 0; // could be enhanced
-      localStorage.setItem("overview", JSON.stringify(overview));
-    }
-  
+  let scores = JSON.parse(localStorage.getItem("scores")) || { read:0, word:0, tongue:0, question:0, photo:0, numbers:0 };
+  scores[skillType] = Math.round(result.fluencyScore);
+  localStorage.setItem("scores", JSON.stringify(scores));
+
+  const overview = JSON.parse(localStorage.getItem("overview") || "{}");
+  overview.samples = (overview.samples || 0) + 1;
+  overview.timeSpentSeconds = (overview.timeSpentSeconds || 0) + (result.durationSeconds || 0);
+  overview.accuracy = (overview.accuracy || 0) * (overview.samples - 1) / overview.samples + ((result.wer !== null ? Math.round((1-result.wer)*100) : 0) / overview.samples);
+  overview.fluency = (overview.fluency || 0) * (overview.samples - 1) / overview.samples + (result.fluencyScore / overview.samples);
+  overview.maxStutterLikelihood = Math.max(overview.maxStutterLikelihood || 0, (result.stutterCount / Math.max(1,result.words)) || 0);
+  overview.streak = overview.streak || 0;
+  localStorage.setItem("overview", JSON.stringify(overview));
+}
+
+async function saveSessionToSupabase(skillType, result) {
+  if (!currentUserId) {
+    console.warn("No user session — skipping Supabase save");
+    return;
+  }
+
+  const { error } = await sb.from('sessions').insert({
+    user_id: currentUserId,
+    module: skillType,
+    wpm: result.wpm,
+    pause_count: result.pausesCount,
+    disfluency_count: result.stutterCount,
+    wer: result.wer,
+    score: result.fluencyScore,
+    duration_seconds: result.durationSeconds,
+    model_stutter_detected: result.modelStutterDetected ?? null,
+    model_confidence: result.modelConfidence ?? null
+  });
+
+  if (error) {
+    console.error("Error saving session to Supabase:", error.message);
+  } else {
+    console.log("Session saved successfully");
+  }
+}
     // Bind UI
     startBtn.onclick = () => startCapture();
     stopBtn.onclick = () => stopCapture();

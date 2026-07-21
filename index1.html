@@ -10,6 +10,11 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+    <!-- Supabase must load before our script -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script src="supabaseClient.js"></script>
+
     <style>
         body {
             font-family: 'Inter', sans-serif;
@@ -210,6 +215,9 @@
         <a href="settings.html" class="flex items-center py-3 px-6 hover:bg-blue-800 transition">
           <span class="ml-3">Settings</span>
         </a>
+        <a href="#" id="logout-link" class="flex items-center py-3 px-6 hover:bg-blue-800 transition">
+          <span class="ml-3">Log Out</span>
+        </a>
       </nav>
     </aside>
         <!-- Main Content -->
@@ -218,20 +226,20 @@
                 <!-- Welcome and Profile Card -->
                 <div class="flex flex-col md:flex-row items-start md:items-center justify-between card">
                     <div>
-                        <h1 class="text-3xl md:text-4xl font-bold text-gray-900 mb-2">Welcome back, Ishita!</h1>
+                        <h1 id="welcome-heading" class="text-3xl md:text-4xl font-bold text-gray-900 mb-2">Welcome back!</h1>
                         <p class="text-gray-500 mb-6">Start from where you left off...</p>
                         <button class="resume-button"><a href="indexfinal.html">Resume Practice</a></button>
                     </div>
                     <div class="profile-picture mt-6 md:mt-0">
-                        <img src="https://placehold.co/100x100/A0B3D9/ffffff?text=IM" alt="Ishita Mehra">
+                        <img id="profile-img" src="https://placehold.co/100x100/A0B3D9/ffffff?text=U" alt="Profile">
                     </div>
                 </div>
 
                 <!-- Daily Streak Banner -->
                 <div class="text-center streak-banner">
-                    <p class="text-xl font-medium tracking-wide">
+                    <p id="streak-text" class="text-xl font-medium tracking-wide">
                         <i class="fas fa-fire mr-3"></i>
-                        5-day streak! Keep it up!
+                        Loading streak...
                     </p>
                 </div>
 
@@ -241,31 +249,31 @@
                     <!-- User Level Card -->
                     <div class="card text-center flex flex-col items-center justify-center">
                         <h3 class="text-lg font-semibold text-gray-700 mb-2">User Level</h3>
-                        <div class="bg-blue-100 text-blue-800 text-sm font-semibold px-4 py-2 rounded-full mt-2">
-                            Advanced
+                        <div id="user-level" class="bg-blue-100 text-blue-800 text-sm font-semibold px-4 py-2 rounded-full mt-2">
+                            —
                         </div>
                     </div>
 
-                    <!-- Daily Progress Card -->
+                    <!-- Sessions This Week Card -->
                     <div class="card text-center flex flex-col items-center justify-center">
-                        <h3 class="text-lg font-semibold text-gray-700 mb-2">Daily Progress</h3>
-                        <div class="progress-circle mt-4" style="--progress: 75%;">
+                        <h3 class="text-lg font-semibold text-gray-700 mb-2">Sessions This Week</h3>
+                        <div class="progress-circle mt-4" id="weekly-sessions-circle" style="--progress: 0%;">
                             <div class="outer-circle"></div>
                             <div class="inner-circle">
-                                <span class="text-2xl text-gray-900">75%</span>
-                                <span class="text-sm text-gray-500">goal</span>
+                                <span class="text-2xl text-gray-900" id="weekly-sessions-count">0</span>
+                                <span class="text-sm text-gray-500">sessions</span>
                             </div>
                         </div>
                     </div>
 
-                    <!-- Weekly XP Card -->
+                    <!-- Average Score Card -->
                     <div class="card text-center flex flex-col items-center justify-center">
-                        <h3 class="text-lg font-semibold text-gray-700 mb-2">Weekly XP</h3>
-                        <div class="progress-circle mt-4" style="--progress: 50%;">
+                        <h3 class="text-lg font-semibold text-gray-700 mb-2">Average Score</h3>
+                        <div class="progress-circle mt-4" id="avg-score-circle" style="--progress: 0%;">
                             <div class="outer-circle"></div>
                             <div class="inner-circle">
-                                <span class="text-2xl text-gray-900">1500</span>
-                                <span class="text-sm text-gray-500">/ 3000 XP</span>
+                                <span class="text-2xl text-gray-900" id="avg-score-value">—</span>
+                                <span class="text-sm text-gray-500">/ 100</span>
                             </div>
                         </div>
                     </div>
@@ -274,7 +282,7 @@
                     <div class="card text-center flex flex-col items-center justify-center">
                         <h3 class="text-lg font-semibold text-gray-700 mb-2">Time Spent</h3>
                         <div class="mt-4">
-                            <span class="text-3xl font-bold text-gray-900">45</span>
+                            <span class="text-3xl font-bold text-gray-900" id="time-spent-value">0</span>
                             <span class="text-xl text-gray-500">mins</span>
                         </div>
                     </div>
@@ -285,40 +293,15 @@
                 <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
                     <div class="card">
                         <h3 class="text-xl font-semibold text-gray-900 mb-4">Recent Activity</h3>
-                        <ul class="space-y-4">
-                            <li class="flex items-center space-x-4">
-                                <div class="bg-gray-100 p-3 rounded-xl text-blue-500">
-                                    <i class="fas fa-file-alt text-xl"></i>
-                                </div>
-                                <div>
-                                    <p class="font-medium">Completed "Introduction to Pronunciation"</p>
-                                    <p class="text-sm text-gray-500">1 hour ago</p>
-                                </div>
-                            </li>
-                            <li class="flex items-center space-x-4">
-                                <div class="bg-gray-100 p-3 rounded-xl text-green-500">
-                                    <i class="fas fa-star text-xl"></i>
-                                </div>
-                                <div>
-                                    <p class="font-medium">Earned "Vocabulary Virtuoso" badge</p>
-                                    <p class="text-sm text-gray-500">2 hours ago</p>
-                                </div>
-                            </li>
-                            <li class="flex items-center space-x-4">
-                                <div class="bg-gray-100 p-3 rounded-xl text-yellow-500">
-                                    <i class="fas fa-chart-bar text-xl"></i>
-                                </div>
-                                <div>
-                                    <p class="font-medium">Reviewed performance for "Storytelling"</p>
-                                    <p class="text-sm text-gray-500">5 hours ago</p>
-                                </div>
-                            </li>
+                        <ul class="space-y-4" id="recent-activity-list">
+                            <li class="text-gray-500">Loading...</li>
                         </ul>
                     </div>
 
                     <div class="card">
                         <h3 class="text-xl font-semibold text-gray-900 mb-4">Achievements</h3>
-                        <div class="grid grid-cols-2 sm:grid-cols-3 gap-4">
+                        <p class="text-sm text-gray-400 mb-3">Coming soon — badge logic not yet implemented</p>
+                        <div class="grid grid-cols-2 sm:grid-cols-3 gap-4 opacity-40">
                             <div class="flex flex-col items-center text-center p-3 bg-gray-50 rounded-xl">
                                 <i class="fas fa-rocket text-3xl text-purple-600 mb-2"></i>
                                 <span class="text-sm font-medium">Fast Learner</span>
@@ -343,9 +326,151 @@
         </main>
     </div>
 
+    <script>
+        async function loadDashboard() {
+            // Require auth
+            const { data: { session } } = await sb.auth.getSession();
+            if (!session) {
+                window.location.href = 'login.html';
+                return;
+            }
+            const user = session.user;
+
+            // Get profile (username)
+            const { data: profile, error: profileError } = await sb
+                .from('profiles')
+                .select('username')
+                .eq('id', user.id)
+                .single();
+
+            const username = profile ? profile.username : user.email;
+            document.getElementById('welcome-heading').textContent = `Welcome back, ${username}!`;
+            document.getElementById('profile-img').src =
+                `https://placehold.co/100x100/A0B3D9/ffffff?text=${encodeURIComponent(username[0].toUpperCase())}`;
+
+            // Get all sessions for this user
+            const { data: sessions, error: sessionsError } = await sb
+                .from('sessions')
+                .select('*')
+                .eq('user_id', user.id)
+                .order('created_at', { ascending: false });
+
+            if (sessionsError || !sessions) {
+                console.error('Error loading sessions:', sessionsError);
+                renderEmptyState();
+                return;
+            }
+
+            renderStats(sessions);
+        }
+
+        function renderEmptyState() {
+            document.getElementById('streak-text').innerHTML = '<i class="fas fa-fire mr-3"></i>No sessions yet — start practicing!';
+            document.getElementById('user-level').textContent = 'Beginner';
+            document.getElementById('weekly-sessions-count').textContent = '0';
+            document.getElementById('avg-score-value').textContent = '—';
+            document.getElementById('time-spent-value').textContent = '0';
+            document.getElementById('recent-activity-list').innerHTML =
+                '<li class="text-gray-500">No activity yet. Complete a practice session to see it here.</li>';
+        }
+
+        function renderStats(sessions) {
+            if (sessions.length === 0) {
+                renderEmptyState();
+                return;
+            }
+
+            // Streak: count consecutive days (including today) with at least one session
+            const streak = calculateStreak(sessions);
+            document.getElementById('streak-text').innerHTML =
+                `<i class="fas fa-fire mr-3"></i>${streak}-day streak! Keep it up!`;
+
+            // Level: simple thresholds based on total sessions completed
+            const level = sessions.length >= 30 ? 'Advanced' : sessions.length >= 10 ? 'Intermediate' : 'Beginner';
+            document.getElementById('user-level').textContent = level;
+
+            // Sessions this week
+            const oneWeekAgo = new Date();
+            oneWeekAgo.setDate(oneWeekAgo.getDate() - 7);
+            const weekSessions = sessions.filter(s => new Date(s.created_at) >= oneWeekAgo);
+            const weeklyPct = Math.min(100, Math.round((weekSessions.length / 7) * 100));
+            document.getElementById('weekly-sessions-count').textContent = weekSessions.length;
+            document.getElementById('weekly-sessions-circle').style.setProperty('--progress', weeklyPct + '%');
+
+            // Average score (all-time)
+            const avgScore = Math.round(
+                sessions.reduce((sum, s) => sum + (s.score || 0), 0) / sessions.length
+            );
+            document.getElementById('avg-score-value').textContent = avgScore;
+            document.getElementById('avg-score-circle').style.setProperty('--progress', avgScore + '%');
+
+            // Time spent (all-time, in minutes)
+            const totalSeconds = sessions.reduce((sum, s) => sum + (s.duration_seconds || 0), 0);
+            document.getElementById('time-spent-value').textContent = Math.round(totalSeconds / 60);
+
+            // Recent activity (last 3 sessions)
+            const recent = sessions.slice(0, 3);
+            const list = document.getElementById('recent-activity-list');
+            list.innerHTML = recent.map(s => `
+                <li class="flex items-center space-x-4">
+                    <div class="bg-gray-100 p-3 rounded-xl text-blue-500">
+                        <i class="fas fa-file-alt text-xl"></i>
+                    </div>
+                    <div>
+                        <p class="font-medium">Completed "${formatModuleName(s.module)}" — Score: ${s.score}</p>
+                        <p class="text-sm text-gray-500">${timeAgo(s.created_at)}</p>
+                    </div>
+                </li>
+            `).join('');
+        }
+
+        function calculateStreak(sessions) {
+            const dates = [...new Set(sessions.map(s => new Date(s.created_at).toDateString()))];
+            const sortedDates = dates.map(d => new Date(d)).sort((a, b) => b - a);
+
+            let streak = 0;
+            let cursor = new Date();
+            cursor.setHours(0, 0, 0, 0);
+
+            for (let i = 0; i < sortedDates.length; i++) {
+                const sessionDate = new Date(sortedDates[i]);
+                sessionDate.setHours(0, 0, 0, 0);
+                const diffDays = Math.round((cursor - sessionDate) / (1000 * 60 * 60 * 24));
+
+                if (diffDays === 0 || diffDays === 1) {
+                    streak++;
+                    cursor = sessionDate;
+                } else {
+                    break;
+                }
+            }
+            return streak;
+        }
+
+        function formatModuleName(module) {
+            if (!module) return 'Practice Session';
+            return module.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+        }
+
+        function timeAgo(dateStr) {
+            const diffMs = Date.now() - new Date(dateStr).getTime();
+            const diffMins = Math.round(diffMs / 60000);
+            if (diffMins < 60) return `${diffMins} min${diffMins === 1 ? '' : 's'} ago`;
+            const diffHours = Math.round(diffMins / 60);
+            if (diffHours < 24) return `${diffHours} hour${diffHours === 1 ? '' : 's'} ago`;
+            const diffDays = Math.round(diffHours / 24);
+            return `${diffDays} day${diffDays === 1 ? '' : 's'} ago`;
+        }
+
+        document.getElementById('logout-link').addEventListener('click', async (e) => {
+            e.preventDefault();
+            await sb.auth.signOut();
+            window.location.href = 'login.html';
+        });
+
+        loadDashboard();
+    </script>
+
 </body>
 
 </html>
-
-
-

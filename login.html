@@ -5,6 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
   <title>Login / Sign Up - FluentMe</title>
 
+  <!-- Supabase must load before any script that uses it -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="supabaseClient.js"></script>
+
   <style>
     /* Reset */
     * {
@@ -104,6 +108,11 @@
       background: #00c6fb;
     }
 
+    .button:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+
     p {
       font-size: 0.9rem;
       margin-top: 0.5rem;
@@ -111,6 +120,7 @@
 
     #login-error { color: red; }
     #signup-success { color: green; }
+    #signup-error { color: red; }
   </style>
 </head>
 <body>
@@ -127,8 +137,8 @@
       <form id="login-form">
         <input type="email" id="login-email" placeholder="Email" required>
         <input type="password" id="login-password" placeholder="Password" required>
-        <button class="button" type="submit">Log In</button>
-        <p id="login-error" style="display: none;">Invalid credentials</p>
+        <button class="button" type="submit" id="login-submit">Log In</button>
+        <p id="login-error" style="display: none;"></p>
       </form>
     </div>
 
@@ -138,30 +148,21 @@
       <form id="signup-form">
         <input type="text" id="signup-name" placeholder="Full Name" required>
         <input type="email" id="signup-email" placeholder="Email" required>
-        <input type="password" id="signup-password" placeholder="Password" required>
-        <button class="button" type="submit">Sign Up</button>
-        <p id="signup-success" style="display: none;">Signed up successfully!</p>
+        <input type="password" id="signup-password" placeholder="Password (min 6 chars)" required minlength="6">
+        <button class="button" type="submit" id="signup-submit">Sign Up</button>
+        <p id="signup-success" style="display: none;">Signed up successfully! Redirecting...</p>
+        <p id="signup-error" style="display: none;"></p>
       </form>
     </div>
   </main>
 
   <script>
-    // Hardcoded admin credentials
-    const adminEmail = "admin@fluentme.com";
-    const adminPassword = "admin123";
-
+    // Toggle between forms
     const loginBox = document.getElementById('login-form-box');
     const signupBox = document.getElementById('signup-form-box');
     const showLogin = document.getElementById('show-login');
     const showSignup = document.getElementById('show-signup');
 
-    // ✅ Autofill login fields when page loads
-    window.addEventListener("load", () => {
-      document.getElementById("login-email").value = adminEmail;
-      document.getElementById("login-password").value = adminPassword;
-    });
-
-    // Toggle between forms
     showLogin.addEventListener('click', () => {
       loginBox.style.display = 'block';
       signupBox.style.display = 'none';
@@ -177,26 +178,81 @@
     });
 
     // Login form handling
-    document.getElementById('login-form').addEventListener('submit', function(e) {
+    document.getElementById('login-form').addEventListener('submit', async function (e) {
       e.preventDefault();
       const email = document.getElementById('login-email').value;
       const password = document.getElementById('login-password').value;
       const errorMsg = document.getElementById('login-error');
+      const submitBtn = document.getElementById('login-submit');
 
-      if (email === adminEmail && password === adminPassword) {
-        localStorage.setItem('isAdmin', 'true');
-        errorMsg.style.display = 'none';
-        alert("Logged in successfully!");
-        window.location.href = "index1.html";
-      } else {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Logging in...';
+
+      const { data, error } = await sb.auth.signInWithPassword({ email, password });
+
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Log In';
+
+      if (error) {
+        errorMsg.textContent = error.message;
         errorMsg.style.display = 'block';
+        return;
       }
+
+      errorMsg.style.display = 'none';
+      window.location.href = "index1.html";
     });
 
-    // Sign Up form handling (demo only)
-    document.getElementById('signup-form').addEventListener('submit', function(e) {
+    // Sign Up form handling
+    document.getElementById('signup-form').addEventListener('submit', async function (e) {
       e.preventDefault();
-      document.getElementById('signup-success').style.display = 'block';
+      const name = document.getElementById('signup-name').value;
+      const email = document.getElementById('signup-email').value;
+      const password = document.getElementById('signup-password').value;
+      const successMsg = document.getElementById('signup-success');
+      const errorMsg = document.getElementById('signup-error');
+      const submitBtn = document.getElementById('signup-submit');
+
+      errorMsg.style.display = 'none';
+      successMsg.style.display = 'none';
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Signing up...';
+
+      const { data, error } = await sb.auth.signUp({ email, password });
+
+      if (error) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Sign Up';
+        errorMsg.textContent = error.message;
+        errorMsg.style.display = 'block';
+        return;
+      }
+
+      // data.user may be null if email confirmation is required and not yet completed
+      if (!data.user) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Sign Up';
+        successMsg.textContent = 'Check your email to confirm your account, then log in.';
+        successMsg.style.display = 'block';
+        return;
+      }
+
+      const { error: profileError } = await sb
+        .from('profiles')
+        .insert({ id: data.user.id, username: name });
+
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Sign Up';
+
+      if (profileError) {
+        errorMsg.textContent = 'Account created but profile setup failed: ' + profileError.message;
+        errorMsg.style.display = 'block';
+        return;
+      }
+
+      successMsg.textContent = 'Signed up successfully! Redirecting...';
+      successMsg.style.display = 'block';
+      setTimeout(() => window.location.href = "index1.html", 1000);
     });
   </script>
 </body>

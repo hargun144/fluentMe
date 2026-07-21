@@ -1,0 +1,6 @@
+
+
+const SUPABASE_URL = 'https://cbirslvtvpzwexczuqgb.supabase.co';
+const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImNiaXJzbHZ0dnB6d2V4Y3p1cWdiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODQ1NDM3MjUsImV4cCI6MjEwMDExOTcyNX0.1D7OBCdH7X2GDXe5oO-zkRF0HokXqFdKBGDmTqEuI1o';
+
+const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
