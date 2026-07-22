@@ -122,9 +122,9 @@ async function callStutterModel(audioBlob) {
         const dataLine = resultText.split("\n").find(line => line.startsWith("data:"));
         if (dataLine) {
           const resultJson = JSON.parse(dataLine.replace("data:", "").trim());
-          console.log("Model inference completed successfully:", resultJson);
-          console.log("resultJson[0] specifically:", resultJson[0]);
-          console.log("typeof resultJson[0]:", typeof resultJson[0]);
+          console.log("FULL resultJson (stringified):", JSON.stringify(resultJson));
+          console.log("Is array?", Array.isArray(resultJson));
+          console.log("Keys:", Object.keys(resultJson));
           return resultJson[0];
         }
 
