@@ -123,7 +123,9 @@ async function callStutterModel(audioBlob) {
         if (dataLine) {
           const resultJson = JSON.parse(dataLine.replace("data:", "").trim());
           console.log("Model inference completed successfully:", resultJson);
-          return resultJson[0]; // Return the actual result
+          console.log("resultJson[0] specifically:", resultJson[0]);
+          console.log("typeof resultJson[0]:", typeof resultJson[0]);
+          return resultJson[0];
         }
 
         // If we get here, we got a response but no data yet - might still be processing
