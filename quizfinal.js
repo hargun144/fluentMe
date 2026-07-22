@@ -414,7 +414,12 @@ async function callStutterModel(audioBlob) {
       rPauses.textContent = `Pauses: ${pausesCount} (avg ${avgPause.toFixed(2)}s)`;
       rStutters.textContent = `Stutter-like events: ${stutterCount} (${percentSyllablesStuttered}%)`;
       rWer.textContent = wer === null ? "—" : `${(wer*100).toFixed(1)}% (WER)`;
-      rFluency.textContent = `${fluencyScore} / 100`;
+
+      // Display instant score (heuristic)
+      rInstantScore.textContent = `Instant Score: ${fluencyScore} / 100`;
+
+      // Show AI verification pending state
+      rAIVerification.textContent = "AI Verification: (verifying with AI model...)";
   
       // Save to localStorage
       // Save heuristic result immediately (instant feedback)
@@ -437,14 +442,13 @@ async function callStutterModel(audioBlob) {
       transcriptText.textContent = transcript || "—";
 
       // Call the real trained model asynchronously; update display + save once it responds
-      rFluency.textContent += " (verifying with AI model...)";
       const modelResult = await callStutterModel(audioBlob);
 
       if (modelResult && !modelResult.error) {
         const modelStutterDetected = modelResult.stutter_detected;
         const modelConfidence = modelResult.confidence;
 
-        rFluency.textContent = `${fluencyScore} / 100 — AI check: ${modelStutterDetected ? "Stutter detected" : "Fluent"} (${Math.round(modelConfidence * 100)}% confidence)`;
+        rAIVerification.textContent = `AI Verification: ${modelStutterDetected ? "Stutter detected" : "Fluent"} (${Math.round(modelConfidence * 100)}% confidence)`;
 
         await saveSessionToSupabase(type, {
           ...resultPayload,
@@ -453,7 +457,7 @@ async function callStutterModel(audioBlob) {
         });
       } else {
         console.error("AI verification failed:", modelResult?.error || "unknown reason");
-        rFluency.textContent = `${fluencyScore} / 100 — (AI verification unavailable)`;
+        rAIVerification.textContent = "AI Verification: (AI verification unavailable)";
       }
     }
   
