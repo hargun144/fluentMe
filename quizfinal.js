@@ -57,11 +57,17 @@ async function callStutterModel(audioBlob) {
 
     // Upload audio file with retry logic and extended timeout
     console.log("Uploading audio file...");
-    const uploadResponse = await fetchWithRetry(
-      "https://hargunk-fluentme-ml-backend.hf.space/gradio_api/upload",
-      { method: "POST", body: formData },
-      3
-    );
+    const HF_TOKEN = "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";
+
+const uploadResponse = await fetchWithRetry(
+  "https://hargunk-fluentme-ml-backend.hf.space/gradio_api/upload",
+  { 
+    method: "POST", 
+    body: formData,
+    headers: { "Authorization": `Bearer ${HF_TOKEN}` }
+  },
+  3
+);
 
     if (!uploadResponse.ok) {
       throw new Error(`Upload failed: ${uploadResponse.status} ${uploadResponse.statusText}`);
@@ -77,16 +83,19 @@ async function callStutterModel(audioBlob) {
     // Submit for processing with retry logic
     console.log("Submitting for processing...");
     const submitResponse = await fetchWithRetry(
-      "https://hargunk-fluentme-ml-backend.hf.space/gradio_api/call/predict_stutter",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          data: [{ path: filePath, meta: { _type: "gradio.FileData" } }]
-        })
-      },
-      3
-    );
+  "https://hargunk-fluentme-ml-backend.hf.space/gradio_api/call/predict_stutter",
+  {
+    method: "POST",
+    headers: { 
+      "Content-Type": "application/json",
+      "Authorization": `Bearer ${HF_TOKEN}`
+    },
+    body: JSON.stringify({
+      data: [{ path: filePath, meta: { _type: "gradio.FileData" } }]
+    })
+  },
+  3
+);
 
     if (!submitResponse.ok) {
       throw new Error(`Submit failed: ${submitResponse.status} ${submitResponse.statusText}`);
@@ -107,10 +116,13 @@ async function callStutterModel(audioBlob) {
     while (attempts < maxAttempts) {
       try {
         const resultResponse = await fetchWithRetry(
-          `https://hargunk-fluentme-ml-backend.hf.space/gradio_api/call/predict_stutter/${event_id}`,
-          { method: "GET" },
-          2 // Fewer retries for polling since we're already retrying the whole operation
-        );
+  `https://hargunk-fluentme-ml-backend.hf.space/gradio_api/call/predict_stutter/${event_id}`,
+  { 
+    method: "GET",
+    headers: { "Authorization": `Bearer ${HF_TOKEN}` }
+  },
+  2
+);
 
         if (!resultResponse.ok) {
           throw new Error(`Result fetch failed: ${resultResponse.status} ${resultResponse.statusText}`);
