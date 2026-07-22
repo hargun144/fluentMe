@@ -438,7 +438,7 @@ async function callStutterModel(audioBlob) {
       rFluency.textContent += " (verifying with AI model...)";
       const modelResult = await callStutterModel(audioBlob);
 
-      if (modelResult) {
+      if (modelResult && !modelResult.error) {
         const modelStutterDetected = modelResult.stutter_detected;
         const modelConfidence = modelResult.confidence;
 
@@ -450,6 +450,7 @@ async function callStutterModel(audioBlob) {
           modelConfidence
         });
       } else {
+        console.error("AI verification failed:", modelResult?.error || "unknown reason");
         rFluency.textContent = `${fluencyScore} / 100 — (AI verification unavailable)`;
       }
     }
