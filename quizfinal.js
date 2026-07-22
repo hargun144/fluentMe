@@ -18,19 +18,65 @@ document.addEventListener("DOMContentLoaded", () => {
   }
   currentUserId = session.user.id;
 })();
+
+// Utility functions for reliable API calls
+async function fetchWithTimeout(resource, options = {}) {
+  const { timeout = 15000 } = options; // Increased default timeout to 15 seconds for model inference
+
+  const controller = new AbortController();
+  const id = setTimeout(() => controller.abort(), timeout);
+  const response = await fetch(resource, {
+    ...options,
+    signal: controller.signal
+  });
+  clearTimeout(id);
+  return response;
+}
+
+// Enhanced fetch function with retries
+async function fetchWithRetry(resource, options = {}, retries = 3) {
+  for (let i = 0; i < retries; i++) {
+    try {
+      return await fetchWithTimeout(resource, options);
+    } catch (error) {
+      if (i === retries - 1) throw error; // Last attempt, rethrow
+      console.warn(`Attempt ${i + 1} failed, retrying...`, error);
+      // Wait before retry (exponential backoff with jitter)
+      const delay = 1000 * Math.pow(2, i) + Math.random() * 1000;
+      await new Promise(resolve => setTimeout(resolve, delay));
+    }
+  }
+}
+
 async function callStutterModel(audioBlob) {
   try {
+    console.log("Starting stutter model inference...");
+
     const formData = new FormData();
     formData.append("files", audioBlob, "recording.webm");
 
-    const uploadResponse = await fetch(
+    // Upload audio file with retry logic and extended timeout
+    console.log("Uploading audio file...");
+    const uploadResponse = await fetchWithRetry(
       "https://hargunk-fluentme-ml-backend.hf.space/gradio_api/upload",
-      { method: "POST", body: formData }
+      { method: "POST", body: formData },
+      3
     );
-    const uploadedPaths = await uploadResponse.json();
-    const filePath = uploadedPaths[0];
 
-    const submitResponse = await fetch(
+    if (!uploadResponse.ok) {
+      throw new Error(`Upload failed: ${uploadResponse.status} ${uploadResponse.statusText}`);
+    }
+
+    const uploadedPaths = await uploadResponse.json();
+    if (!uploadedPaths || uploadedPaths.length === 0) {
+      throw new Error("No file path returned from upload");
+    }
+    const filePath = uploadedPaths[0];
+    console.log("File uploaded successfully:", filePath);
+
+    // Submit for processing with retry logic
+    console.log("Submitting for processing...");
+    const submitResponse = await fetchWithRetry(
       "https://hargunk-fluentme-ml-backend.hf.space/gradio_api/call/predict_stutter",
       {
         method: "POST",
@@ -38,22 +84,68 @@ async function callStutterModel(audioBlob) {
         body: JSON.stringify({
           data: [{ path: filePath, meta: { _type: "gradio.FileData" } }]
         })
-      }
+      },
+      3
     );
+
+    if (!submitResponse.ok) {
+      throw new Error(`Submit failed: ${submitResponse.status} ${submitResponse.statusText}`);
+    }
+
     const { event_id } = await submitResponse.json();
+    if (!event_id) {
+      throw new Error("No event ID returned from submission");
+    }
+    console.log("Submission successful, event ID:", event_id);
 
-    const resultResponse = await fetch(
-      `https://hargunk-fluentme-ml-backend.hf.space/gradio_api/call/predict_stutter/${event_id}`
-    );
-    const resultText = await resultResponse.text();
+    // Poll for results with extended timeout and retry logic
+    console.log("Polling for results...");
+    let resultText = "";
+    let attempts = 0;
+    const maxAttempts = 10; // More attempts for potentially long model inference
 
-    const dataLine = resultText.split("\n").find(line => line.startsWith("data:"));
-    const resultJson = JSON.parse(dataLine.replace("data:", "").trim());
+    while (attempts < maxAttempts) {
+      try {
+        const resultResponse = await fetchWithRetry(
+          `https://hargunk-fluentme-ml-backend.hf.space/gradio_api/call/predict_stutter/${event_id}`,
+          { method: "GET" },
+          2 // Fewer retries for polling since we're already retrying the whole operation
+        );
 
-    return resultJson[0];
+        if (!resultResponse.ok) {
+          throw new Error(`Result fetch failed: ${resultResponse.status} ${resultResponse.statusText}`);
+        }
+
+        resultText = await resultResponse.text();
+
+        // Check if we got a data line with results
+        const dataLine = resultText.split("\n").find(line => line.startsWith("data:"));
+        if (dataLine) {
+          const resultJson = JSON.parse(dataLine.replace("data:", "").trim());
+          console.log("Model inference completed successfully:", resultJson);
+          return resultJson[0]; // Return the actual result
+        }
+
+        // If we get here, we got a response but no data yet - might still be processing
+        console.log(`Attempt ${attempts + 1}: Still processing...`);
+        attempts++;
+
+        // Wait before polling again (with exponential backoff)
+        await new Promise(resolve => setTimeout(resolve, 2000 * Math.pow(1.5, attempts)));
+      } catch (pollError) {
+        console.warn(`Polling attempt ${attempts + 1} failed:`, pollError);
+        attempts++;
+        if (attempts >= maxAttempts) throw pollError;
+        await new Promise(resolve => setTimeout(resolve, 2000 * Math.pow(1.5, attempts)));
+      }
+    }
+
+    throw new Error("Model inference timed out after maximum attempts");
+
   } catch (err) {
     console.error("Stutter model call failed:", err);
-    return null;
+    // Return a special object to distinguish between "no result" and "error"
+    return { error: err.message, stutter_detected: false, confidence: 0 };
   }
 }
     // question sets (same as before)
@@ -352,7 +444,7 @@ async function callStutterModel(audioBlob) {
 
         rFluency.textContent = `${fluencyScore} / 100 — AI check: ${modelStutterDetected ? "Stutter detected" : "Fluent"} (${Math.round(modelConfidence * 100)}% confidence)`;
 
-        saveSessionToSupabase(type, {
+        await saveSessionToSupabase(type, {
           ...resultPayload,
           modelStutterDetected,
           modelConfidence
@@ -502,8 +594,18 @@ async function callStutterModel(audioBlob) {
     function computeFluencyScore({ wpm, speakingTime, duration, pausesCount, avgPause, stutterCount, words }) {
       const isShortUtterance = words <= 2;
 
-      const idealWpm = 150;
-      const wpmScore = 1 - Math.min(1, Math.abs(wpm - idealWpm) / 150);
+      // Widened acceptable range: only penalize WPM if far outside 80-180,
+      // since deliberate/careful speech (a good thing for stutter management)
+      // shouldn't be scored down just for being slower than "natural conversational" pace.
+      const minComfortable = 80;
+      const maxComfortable = 180;
+      let wpmScore;
+      if (wpm >= minComfortable && wpm <= maxComfortable) {
+        wpmScore = 1;
+      } else {
+        const distance = wpm < minComfortable ? (minComfortable - wpm) : (wpm - maxComfortable);
+        wpmScore = 1 - Math.min(1, distance / 100);
+      }
 
       const pauseScore = 1 - Math.min(1, (pausesCount * avgPause) / Math.max(0.5, speakingTime));
 
@@ -516,8 +618,10 @@ async function callStutterModel(audioBlob) {
       if (isShortUtterance) {
         score = Math.round(((stutterScore * 0.7) + (pauseScore * 0.3)) * 100);
       } else {
+        // Stutter-cleanliness and pause behavior now dominate; WPM has minimal weight,
+        // since speed isn't the priority for this app's actual purpose.
         score = Math.round(
-          ((wpmScore * 0.30) + (stutterScore * 0.35) + (pauseScore * 0.20) + (speakingScore * 0.15)) * 100
+          ((wpmScore * 0.10) + (stutterScore * 0.50) + (pauseScore * 0.25) + (speakingScore * 0.15)) * 100
         );
       }
 
