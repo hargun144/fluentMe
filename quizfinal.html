@@ -3,13 +3,68 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Quiz</title>
+  <title>Speech Assessment - FluentMe</title>
   <link rel="stylesheet" href="stylesfinal.css" />
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="supabaseClient.js"></script>
+  <script src="wavEncoder.js"></script>
+  <style>
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+      gap: 10px;
+      margin: 15px 0;
+    }
+    .metric-card {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 10px;
+      text-align: center;
+    }
+    .metric-card h4 {
+      font-size: 0.75rem;
+      color: #64748b;
+      text-transform: uppercase;
+      margin-bottom: 4px;
+    }
+    .metric-card p {
+      font-size: 1.25rem;
+      font-weight: 700;
+      color: #1e293b;
+    }
+    .feedback-box {
+      background: #f0f9ff;
+      border-left: 4px solid #0284c7;
+      border-radius: 6px;
+      padding: 12px;
+      margin-top: 12px;
+      text-align: left;
+      font-size: 0.9rem;
+    }
+    .feedback-box h4 {
+      margin-bottom: 6px;
+      color: #0369a1;
+    }
+    .feedback-box ul {
+      margin: 0;
+      padding-left: 18px;
+      color: #334155;
+    }
+    .ai-badge {
+      margin-top: 10px;
+      padding: 8px 12px;
+      background: #f1f5f9;
+      border-radius: 8px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: #475569;
+      text-align: center;
+    }
+  </style>
 </head>
 <body>
-  <div class="quiz-container">
+  <div class="quiz-container" style="width: 650px; max-width: 92%;">
     <h1 id="quizTitle">Assessment</h1>
     <p id="instruction">Loading...</p>
     <p class="sentence" id="sentence">Loading...</p>
@@ -24,20 +79,40 @@
     <p id="transcriptBox" class="transcript">Transcript: <em id="transcriptText">—</em></p>
 
     <div class="results" id="results" style="display:none">
-      <h3>Analysis</h3>
-      <div class="overview-grid small">
-        <div class="overview-card"><h4>Duration</h4><p id="rDuration">0s</p></div>
-        <div class="overview-card"><h4>Speaking Time</h4><p id="rSpeak">0s</p></div>
-        <div class="overview-card"><h4>Words</h4><p id="rWords">0</p></div>
-        <div class="overview-card"><h4>WPM</h4><p id="rWpm">0</p></div>
+      <h3 style="border-bottom: 2px solid #e2e8f0; padding-bottom: 6px; margin-bottom: 12px;">Speech Analytics Breakdown</h3>
+      
+      <div class="metrics-grid">
+        <div class="metric-card"><h4>Overall</h4><p id="rOverall" style="color:#2563eb;">—</p></div>
+        <div class="metric-card"><h4>Fluency</h4><p id="rFluency">—</p></div>
+        <div class="metric-card"><h4>Pronunciation</h4><p id="rPronunciation">—</p></div>
+        <div class="metric-card"><h4>Grammar</h4><p id="rGrammar">—</p></div>
+        <div class="metric-card"><h4>Confidence</h4><p id="rConfidence">—</p></div>
+        <div class="metric-card"><h4>Pace</h4><p id="rPace">—</p></div>
       </div>
 
-      <div class="analysis-lines">
-        <p id="rPauses">Pauses: —</p>
-        <p id="rStutters">Stutter events: —</p>
-        <p id="rWer">WER (if reading): —</p>
+      <div class="metrics-grid">
+        <div class="metric-card"><h4>Stutter Score</h4><p id="rStutterScore" style="color:#dc2626;">—</p></div>
+        <div class="metric-card"><h4>Filler Words</h4><p id="rFillers">—</p></div>
+        <div class="metric-card"><h4>Pauses</h4><p id="rPauses">—</p></div>
+        <div class="metric-card"><h4>Repeats</h4><p id="rRepeats">—</p></div>
+        <div class="metric-card"><h4>WPM</h4><p id="rWpm">0</p></div>
+        <div class="metric-card"><h4>Speaking Time</h4><p id="rSpeak">0s</p></div>
+      </div>
+
+      <div class="analysis-lines" style="margin-top: 10px;">
+        <p id="rDuration">Duration: 0s</p>
+        <p id="rWords">Words Count: 0</p>
+        <p id="rWer">WER (Word Error Rate): —</p>
         <p id="rInstantScore">Instant Score: —</p>
-        <p id="rAIVerification">AI Verification: —</p>
+      </div>
+
+      <div class="ai-badge" id="rAIVerification">AI Verification: (Waiting for audio analysis...)</div>
+
+      <div class="feedback-box" id="feedbackBox">
+        <h4>💡 Recommendations & Feedback</h4>
+        <ul id="rFeedbackList">
+          <li>Speak clearly into the microphone to receive detailed feedback.</li>
+        </ul>
       </div>
     </div>
 

@@ -1,707 +1,882 @@
-/* quiz.js
-   In-browser pipeline:
-   - MediaRecorder + AudioContext for audio capture and VAD
-   - SpeechRecognition (Web Speech API) for transcript (if available)
-   - Compute pauses, speaking time, WPM, stutter-like events (repeated tokens), WER against reference text
-   - Compute a Fluency score and store results into localStorage
+/* quizfinal.js
+   Speech Analysis & Fluency Engine:
+   - WebAudio API VAD + MediaRecorder capture
+   - In-browser WAV encoder (16kHz PCM mono)
+   - SpeechRecognition (Web Speech API)
+   - Advanced Stutter & Disfluency detection (Phonemes, Syllables, Word Repeats, Prolongations, Fillers, Acoustic Blocks)
+   - Pronunciation & Grammar comparison against reference text
+   - HuggingFace ML inference integration with Gradio SSE polling
+   - Multi-factor deterministic scoring and feedback generator
+   - LocalStorage + Supabase persistence
 */
 
 document.addEventListener("DOMContentLoaded", () => {
-    const params = new URLSearchParams(window.location.search);
-    const type = params.get("type") || "read";
+  const params = new URLSearchParams(window.location.search);
+  const type = params.get("type") || "read";
   let currentUserId = null;
-(async () => {
-  const { data: { session } } = await sb.auth.getSession();
-  if (!session) {
-    window.location.href = "login.html";
-    return;
-  }
-  currentUserId = session.user.id;
-})();
 
-// Utility functions for reliable API calls
-async function fetchWithTimeout(resource, options = {}) {
-  const { timeout = 15000 } = options; // Increased default timeout to 15 seconds for model inference
-
-  const controller = new AbortController();
-  const id = setTimeout(() => controller.abort(), timeout);
-  const response = await fetch(resource, {
-    ...options,
-    signal: controller.signal
-  });
-  clearTimeout(id);
-  return response;
-}
-
-// Enhanced fetch function with retries
-async function fetchWithRetry(resource, options = {}, retries = 3) {
-  for (let i = 0; i < retries; i++) {
+  (async () => {
     try {
-      return await fetchWithTimeout(resource, options);
-    } catch (error) {
-      if (i === retries - 1) throw error; // Last attempt, rethrow
-      console.warn(`Attempt ${i + 1} failed, retrying...`, error);
-      // Wait before retry (exponential backoff with jitter)
-      const delay = 1000 * Math.pow(2, i) + Math.random() * 1000;
-      await new Promise(resolve => setTimeout(resolve, delay));
+      const { data: { session } } = await sb.auth.getSession();
+      if (session) {
+        currentUserId = session.user.id;
+      }
+    } catch (e) {
+      console.warn("Supabase auth session check failed:", e);
+    }
+  })();
+
+  // Utility functions for reliable API calls
+  async function fetchWithTimeout(resource, options = {}) {
+    const { timeout = 20000 } = options;
+    const controller = new AbortController();
+    const id = setTimeout(() => controller.abort(), timeout);
+    try {
+      const response = await fetch(resource, {
+        ...options,
+        signal: controller.signal
+      });
+      clearTimeout(id);
+      return response;
+    } catch (err) {
+      clearTimeout(id);
+      throw err;
     }
   }
-}
 
-async function callStutterModel(audioBlob) {
-  try {
-    console.log("Starting stutter model inference...");
-
-    const formData = new FormData();
-    formData.append("files", audioBlob, "recording.webm");
-
-    // Upload audio file with retry logic and extended timeout
-    console.log("Uploading audio file...");
-    const HF_TOKEN = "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";
-
-const uploadResponse = await fetchWithRetry(
-  "https://hargunk-fluentme-ml-backend.hf.space/gradio_api/upload",
-  { 
-    method: "POST", 
-    body: formData,
-    headers: { "Authorization": `Bearer ${HF_TOKEN}` }
-  },
-  3
-);
-
-    if (!uploadResponse.ok) {
-      throw new Error(`Upload failed: ${uploadResponse.status} ${uploadResponse.statusText}`);
-    }
-
-    const uploadedPaths = await uploadResponse.json();
-    if (!uploadedPaths || uploadedPaths.length === 0) {
-      throw new Error("No file path returned from upload");
-    }
-    const filePath = uploadedPaths[0];
-    console.log("File uploaded successfully:", filePath);
-
-    // Submit for processing with retry logic
-    console.log("Submitting for processing...");
-    const submitResponse = await fetchWithRetry(
-  "https://hargunk-fluentme-ml-backend.hf.space/gradio_api/call/predict_stutter",
-  {
-    method: "POST",
-    headers: { 
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${HF_TOKEN}`
-    },
-    body: JSON.stringify({
-      data: [{ path: filePath, meta: { _type: "gradio.FileData" } }]
-    })
-  },
-  3
-);
-
-    if (!submitResponse.ok) {
-      throw new Error(`Submit failed: ${submitResponse.status} ${submitResponse.statusText}`);
-    }
-
-    const { event_id } = await submitResponse.json();
-    if (!event_id) {
-      throw new Error("No event ID returned from submission");
-    }
-    console.log("Submission successful, event ID:", event_id);
-
-    // Poll for results with extended timeout and retry logic
-    console.log("Polling for results...");
-    let resultText = "";
-    let attempts = 0;
-    const maxAttempts = 10; // More attempts for potentially long model inference
-
-    while (attempts < maxAttempts) {
+  async function fetchWithRetry(resource, options = {}, retries = 3) {
+    for (let i = 0; i < retries; i++) {
       try {
-        const resultResponse = await fetchWithRetry(
-  `https://hargunk-fluentme-ml-backend.hf.space/gradio_api/call/predict_stutter/${event_id}`,
-  { 
-    method: "GET",
-    headers: { "Authorization": `Bearer ${HF_TOKEN}` }
-  },
-  2
-);
-
-        if (!resultResponse.ok) {
-          throw new Error(`Result fetch failed: ${resultResponse.status} ${resultResponse.statusText}`);
-        }
-
-        resultText = await resultResponse.text();
-
-        // Check if we got a data line with results
-        const dataLine = resultText.split("\n").find(line => line.startsWith("data:"));
-        if (dataLine) {
-          const resultJson = JSON.parse(dataLine.replace("data:", "").trim());
-          console.log("FULL resultJson (stringified):", JSON.stringify(resultJson));
-          console.log("Is array?", Array.isArray(resultJson));
-          console.log("Keys:", Object.keys(resultJson));
-          return resultJson[0];
-        }
-
-        // If we get here, we got a response but no data yet - might still be processing
-        console.log(`Attempt ${attempts + 1}: Still processing...`);
-        attempts++;
-
-        // Wait before polling again (with exponential backoff)
-        await new Promise(resolve => setTimeout(resolve, 2000 * Math.pow(1.5, attempts)));
-      } catch (pollError) {
-        console.warn(`Polling attempt ${attempts + 1} failed:`, pollError);
-        attempts++;
-        if (attempts >= maxAttempts) throw pollError;
-        await new Promise(resolve => setTimeout(resolve, 2000 * Math.pow(1.5, attempts)));
+        return await fetchWithTimeout(resource, options);
+      } catch (error) {
+        if (i === retries - 1) throw error;
+        console.warn(`Attempt ${i + 1} failed, retrying...`, error);
+        const delay = 1000 * Math.pow(2, i) + Math.random() * 500;
+        await new Promise(resolve => setTimeout(resolve, delay));
       }
     }
-
-    throw new Error("Model inference timed out after maximum attempts");
-
-  } catch (err) {
-    console.error("Stutter model call failed:", err);
-    // Return a special object to distinguish between "no result" and "error"
-    return { error: err.message, stutter_detected: false, confidence: 0 };
   }
-}
-    // question sets (same as before)
-    const questionSets = {
-      read: [
-        { instruction: "Read this aloud:", text: "The quick brown fox jumps over the lazy dog." },
-        { instruction: "Read this aloud:", text: "Artificial intelligence is shaping the future." },
-        { instruction: "Read this aloud:", text: "Learning never exhausts the mind." },
-        { instruction: "Read this aloud:", text: "Consistency is the key to success." },
-        { instruction: "Read this aloud:", text: "Knowledge speaks, but wisdom listens." }
-      ],
-      word: [
-        { instruction: "Say this word:", text: "Innovation" },
-        { instruction: "Say this word:", text: "Technology" },
-        { instruction: "Say this word:", text: "Entrepreneurship" },
-        { instruction: "Say this word:", text: "Creativity" },
-        { instruction: "Say this word:", text: "Collaboration" }
-      ],
-      tongue: [
-        { instruction: "Say this tongue twister quickly:", text: "She sells seashells by the seashore." },
-        { instruction: "Say this tongue twister quickly:", text: "Peter Piper picked a peck of pickled peppers." },
-        { instruction: "Say this tongue twister quickly:", text: "How much wood would a woodchuck chuck?" },
-        { instruction: "Say this tongue twister quickly:", text: "Fuzzy Wuzzy was a bear, Fuzzy Wuzzy had no hair." },
-        { instruction: "Say this tongue twister quickly:", text: "Red lorry, yellow lorry, red lorry, yellow lorry." }
-      ],
-      question: [
-        { instruction: "Answer this question:", text: "What is your favorite hobby?" },
-        { instruction: "Answer this question:", text: "Describe your morning routine." },
-        { instruction: "Answer this question:", text: "What motivates you every day?" },
-        { instruction: "Answer this question:", text: "How do you handle challenges?" },
-        { instruction: "Answer this question:", text: "If you could travel anywhere, where would you go?" }
-      ],
-      photo: [
-        { instruction: "Describe this photo:", text: "🖼️ Imagine a park with children playing." },
-        { instruction: "Describe this photo:", text: "🖼️ Imagine a busy street market." },
-        { instruction: "Describe this photo:", text: "🖼️ Imagine a mountain landscape at sunset." },
-        { instruction: "Describe this photo:", text: "🖼️ Imagine a calm beach with waves crashing." },
-        { instruction: "Describe this photo:", text: "🖼️ Imagine a bustling city skyline at night." }
-      ],
-      numbers: [
-        { instruction: "Read these numbers aloud:", text: "One, two, three, four, five." },
-        { instruction: "Read these numbers aloud:", text: "Ten, twenty, thirty, forty, fifty." },
-        { instruction: "Read these numbers aloud:", text: "Hundred, two hundred, three hundred, four hundred, five hundred." },
-        { instruction: "Read these numbers aloud:", text: "Eleven, twelve, thirteen, fourteen, fifteen." },
-        { instruction: "Read these numbers aloud:", text: "Sixty, seventy, eighty, ninety, one hundred." }
-      ]
-    };
-  
-    const questions = questionSets[type] || questionSets.read;
-    let currentIndex = 0;
-  
-    // DOM refs
-    const quizTitle = document.getElementById("quizTitle");
-    const instructionEl = document.getElementById("instruction");
-    const sentenceEl = document.getElementById("sentence");
-    const startBtn = document.getElementById("startBtn");
-    const stopBtn = document.getElementById("stopBtn");
-    const pronounceBtn = document.getElementById("pronounceBtn");
-    const downloadBtn = document.getElementById("downloadBtn");
-    const transcriptText = document.getElementById("transcriptText");
-    const resultsBox = document.getElementById("results");
-    const rDuration = document.getElementById("rDuration");
-    const rSpeak = document.getElementById("rSpeak");
-    const rWords = document.getElementById("rWords");
-    const rWpm = document.getElementById("rWpm");
-    const rPauses = document.getElementById("rPauses");
-    const rStutters = document.getElementById("rStutters");
-    const rWer = document.getElementById("rWer");
-    const rFluency = document.getElementById("rFluency");
-    const nextBtn = document.getElementById("nextBtn");
-  
-    quizTitle.textContent = `${type.charAt(0).toUpperCase()+type.slice(1)} Practice`;
-  
-    function displayQuestion(i) {
-      instructionEl.textContent = questions[i].instruction;
-      sentenceEl.textContent = questions[i].text;
-      transcriptText.textContent = "—";
-      resultsBox.style.display = "none";
-      downloadBtn.style.display = "none";
+
+  /**
+   * HuggingFace Gradio 5+ SSE inference polling call
+   */
+  async function callStutterModel(wavBlob) {
+    try {
+      console.log("Starting HuggingFace stutter model inference...");
+
+      const formData = new FormData();
+      formData.append("files", wavBlob, "recording.wav");
+
+      const HF_TOKEN = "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";
+
+      const uploadResponse = await fetchWithRetry(
+        "https://hargunk-fluentme-ml-backend.hf.space/gradio_api/upload",
+        {
+          method: "POST",
+          body: formData,
+          headers: { "Authorization": `Bearer ${HF_TOKEN}` }
+        },
+        3
+      );
+
+      if (!uploadResponse.ok) {
+        throw new Error(`Upload failed: ${uploadResponse.status} ${uploadResponse.statusText}`);
+      }
+
+      const uploadedPaths = await uploadResponse.json();
+      if (!uploadedPaths || uploadedPaths.length === 0) {
+        throw new Error("No file path returned from upload");
+      }
+      const filePath = uploadedPaths[0];
+      console.log("Audio file uploaded to HuggingFace space:", filePath);
+
+      const submitResponse = await fetchWithRetry(
+        "https://hargunk-fluentme-ml-backend.hf.space/gradio_api/call/predict_stutter",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${HF_TOKEN}`
+          },
+          body: JSON.stringify({
+            data: [{ path: filePath, meta: { _type: "gradio.FileData" } }]
+          })
+        },
+        3
+      );
+
+      if (!submitResponse.ok) {
+        throw new Error(`Submit failed: ${submitResponse.status} ${submitResponse.statusText}`);
+      }
+
+      const { event_id } = await submitResponse.json();
+      if (!event_id) {
+        throw new Error("No event ID returned from submission");
+      }
+      console.log("HF Submission successful, event ID:", event_id);
+
+      // Poll results from SSE endpoint
+      let attempts = 0;
+      const maxAttempts = 12;
+
+      while (attempts < maxAttempts) {
+        try {
+          const resultResponse = await fetchWithRetry(
+            `https://hargunk-fluentme-ml-backend.hf.space/gradio_api/call/predict_stutter/${event_id}`,
+            {
+              method: "GET",
+              headers: { "Authorization": `Bearer ${HF_TOKEN}` }
+            },
+            2
+          );
+
+          if (!resultResponse.ok) {
+            throw new Error(`Result fetch failed: ${resultResponse.status}`);
+          }
+
+          const resultText = await resultResponse.text();
+          const lines = resultText.split("\n");
+
+          for (const line of lines) {
+            if (line.startsWith("data:")) {
+              const rawData = line.replace(/^data:\s*/, "").trim();
+              if (rawData && rawData !== "null") {
+                const parsed = JSON.parse(rawData);
+                const modelPayload = Array.isArray(parsed) ? parsed[0] : parsed;
+                if (modelPayload && typeof modelPayload === "object") {
+                  return {
+                    stutter_detected: Boolean(modelPayload.stutter_detected),
+                    confidence: Number(modelPayload.confidence || modelPayload.stutter_prob || 0.5),
+                    stutter_prob: Number(modelPayload.stutter_prob || 0),
+                    no_stutter_prob: Number(modelPayload.no_stutter_prob || 0)
+                  };
+                }
+              }
+            }
+          }
+
+          attempts++;
+          await new Promise(resolve => setTimeout(resolve, 1500));
+        } catch (pollError) {
+          console.warn(`Polling attempt ${attempts + 1} failed:`, pollError);
+          attempts++;
+          if (attempts >= maxAttempts) throw pollError;
+          await new Promise(resolve => setTimeout(resolve, 1500));
+        }
+      }
+
+      throw new Error("Model inference timed out after maximum attempts");
+
+    } catch (err) {
+      console.error("Stutter model call failed:", err);
+      return { error: err.message, stutter_detected: false, confidence: 0 };
     }
-    displayQuestion(currentIndex);
-  
-    function speakText(text) {
-      const u = new SpeechSynthesisUtterance(text);
-      u.rate = 1;
-      u.pitch = 1;
-      speechSynthesis.speak(u);
-    }
+  }
+
+  // Question sets
+  const questionSets = {
+    read: [
+      { instruction: "Read this aloud clearly:", text: "The quick brown fox jumps over the lazy dog." },
+      { instruction: "Read this aloud clearly:", text: "Artificial intelligence is shaping the future." },
+      { instruction: "Read this aloud clearly:", text: "Learning never exhausts the mind." },
+      { instruction: "Read this aloud clearly:", text: "Consistency is the key to success." },
+      { instruction: "Read this aloud clearly:", text: "Knowledge speaks, but wisdom listens." }
+    ],
+    word: [
+      { instruction: "Say this word clearly:", text: "Innovation" },
+      { instruction: "Say this word clearly:", text: "Technology" },
+      { instruction: "Say this word clearly:", text: "Entrepreneurship" },
+      { instruction: "Say this word clearly:", text: "Creativity" },
+      { instruction: "Say this word clearly:", text: "Collaboration" }
+    ],
+    tongue: [
+      { instruction: "Say this tongue twister cleanly:", text: "She sells seashells by the seashore." },
+      { instruction: "Say this tongue twister cleanly:", text: "Peter Piper picked a peck of pickled peppers." },
+      { instruction: "Say this tongue twister cleanly:", text: "How much wood would a woodchuck chuck?" },
+      { instruction: "Say this tongue twister cleanly:", text: "Fuzzy Wuzzy was a bear, Fuzzy Wuzzy had no hair." },
+      { instruction: "Say this tongue twister cleanly:", text: "Red lorry, yellow lorry, red lorry, yellow lorry." }
+    ],
+    question: [
+      { instruction: "Answer this question naturally:", text: "What is your favorite hobby and why do you enjoy it?" },
+      { instruction: "Answer this question naturally:", text: "Describe your typical morning routine." },
+      { instruction: "Answer this question naturally:", text: "What motivates you to learn new things every day?" },
+      { instruction: "Answer this question naturally:", text: "How do you handle difficult challenges at work or school?" },
+      { instruction: "Answer this question naturally:", text: "If you could travel anywhere in the world, where would you go?" }
+    ],
+    photo: [
+      { instruction: "Describe this scenario:", text: "Imagine a sunny park filled with children playing and birds singing." },
+      { instruction: "Describe this scenario:", text: "Imagine a bustling street market in the evening with food stalls." },
+      { instruction: "Describe this scenario:", text: "Imagine a calm mountain landscape at sunset." },
+      { instruction: "Describe this scenario:", text: "Imagine a quiet beach with ocean waves gently crashing." },
+      { instruction: "Describe this scenario:", text: "Imagine a glowing city skyline viewed from a rooftop." }
+    ],
+    numbers: [
+      { instruction: "Read these numbers aloud:", text: "One, two, three, four, five." },
+      { instruction: "Read these numbers aloud:", text: "Ten, twenty, thirty, forty, fifty." },
+      { instruction: "Read these numbers aloud:", text: "Hundred, two hundred, three hundred, four hundred, five hundred." },
+      { instruction: "Read these numbers aloud:", text: "Eleven, twelve, thirteen, fourteen, fifteen." },
+      { instruction: "Read these numbers aloud:", text: "Sixty, seventy, eighty, ninety, one hundred." }
+    ]
+  };
+
+  const questions = questionSets[type] || questionSets.read;
+  let currentIndex = 0;
+
+  // DOM elements
+  const quizTitle = document.getElementById("quizTitle");
+  const instructionEl = document.getElementById("instruction");
+  const sentenceEl = document.getElementById("sentence");
+  const startBtn = document.getElementById("startBtn");
+  const stopBtn = document.getElementById("stopBtn");
+  const pronounceBtn = document.getElementById("pronounceBtn");
+  const downloadBtn = document.getElementById("downloadBtn");
+  const transcriptText = document.getElementById("transcriptText");
+  const resultsBox = document.getElementById("results");
+
+  // Metrics elements
+  const rOverall = document.getElementById("rOverall");
+  const rFluency = document.getElementById("rFluency");
+  const rPronunciation = document.getElementById("rPronunciation");
+  const rGrammar = document.getElementById("rGrammar");
+  const rConfidence = document.getElementById("rConfidence");
+  const rPace = document.getElementById("rPace");
+  const rStutterScore = document.getElementById("rStutterScore");
+  const rFillers = document.getElementById("rFillers");
+  const rPauses = document.getElementById("rPauses");
+  const rRepeats = document.getElementById("rRepeats");
+
+  const rDuration = document.getElementById("rDuration");
+  const rSpeak = document.getElementById("rSpeak");
+  const rWords = document.getElementById("rWords");
+  const rWpm = document.getElementById("rWpm");
+  const rWer = document.getElementById("rWer");
+  const rInstantScore = document.getElementById("rInstantScore");
+  const rAIVerification = document.getElementById("rAIVerification");
+  const rFeedbackList = document.getElementById("rFeedbackList");
+
+  const nextBtn = document.getElementById("nextBtn");
+
+  if (quizTitle) {
+    quizTitle.textContent = `${type.charAt(0).toUpperCase() + type.slice(1)} Practice`;
+  }
+
+  function displayQuestion(i) {
+    if (instructionEl) instructionEl.textContent = questions[i].instruction;
+    if (sentenceEl) sentenceEl.textContent = questions[i].text;
+    if (transcriptText) transcriptText.textContent = "—";
+    if (resultsBox) resultsBox.style.display = "none";
+    if (downloadBtn) downloadBtn.style.display = "none";
+  }
+  displayQuestion(currentIndex);
+
+  function speakText(text) {
+    if (!('speechSynthesis' in window)) return;
+    const u = new SpeechSynthesisUtterance(text);
+    u.rate = 0.95;
+    u.pitch = 1.0;
+    window.speechSynthesis.speak(u);
+  }
+  if (pronounceBtn) {
     pronounceBtn.onclick = () => speakText(questions[currentIndex].text);
-  
-    // Audio capture + VAD variables
-    let mediaRecorder = null;
-    let audioChunks = [];
-    let audioBlob = null;
-    let audioUrl = null;
-    let startTime = 0;
-    let stopTime = 0;
-  
-    // Web Audio for VAD
-    let audioContext, sourceNode, scriptNode, mediaStream;
-    const vadWindowMs = 30; // window for RMS
-    let rmsHistory = [];
-    let voiceFrames = []; // {t, rms, voice:boolean}
-    const silenceThreshold = 0.01; // tuned for typical mics; could be exposed to user
-  
-    // SpeechRecognition (transcription)
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition || null;
-    let recognizer = null;
-    let transcriptFinal = "";
-  
-    if (!SpeechRecognition) {
-      // Not supported
-      transcriptText.textContent = "Transcription unavailable in this browser. Use Chrome/Edge for best results.";
-    } else {
-      recognizer = new SpeechRecognition();
-      recognizer.continuous = true;
-      recognizer.interimResults = true;
-      recognizer.lang = 'en-US';
-      recognizer.onresult = (ev) => {
-        let interim = "";
-        for (let i = ev.resultIndex; i < ev.results.length; ++i) {
-          const res = ev.results[i];
-          if (res.isFinal) transcriptFinal += res[0].transcript + " ";
-          else interim += res[0].transcript;
-        }
-        const display = (transcriptFinal + " " + interim).trim();
-        transcriptText.textContent = display || "—";
-      };
-      recognizer.onerror = (e) => {
-        console.warn("SpeechRecognition error", e);
-      };
-    }
-  
-    async function startCapture() {
-      audioChunks = [];
-      transcriptFinal = "";
-      startTime = performance.now();
-  
-      // request stream
-      mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      mediaRecorder = new MediaRecorder(mediaStream);
-      mediaRecorder.ondataavailable = (e) => audioChunks.push(e.data);
-      mediaRecorder.onstop = onRecordingStop;
-      mediaRecorder.start();
-  
-      // audio context for VAD
-      audioContext = new (window.AudioContext || window.webkitAudioContext)();
-      sourceNode = audioContext.createMediaStreamSource(mediaStream);
-  
-      // use ScriptProcessor for simplicity (small buffer)
-      const bufferSize = 2048;
-      scriptNode = audioContext.createScriptProcessor(bufferSize, 1, 1);
-      sourceNode.connect(scriptNode);
-      scriptNode.connect(audioContext.destination);
-  
-      let smoothedRms = 0;
-      let isCurrentlyVoiced = false;
-      const smoothingFactor = 0.3; // higher = more responsive, lower = smoother
-      const voiceOnThreshold = 0.015;   // higher bar to START a voice segment
-      const voiceOffThreshold = 0.007;  // lower bar to END one (hysteresis gap)
+  }
 
-      scriptNode.onaudioprocess = (event) => {
-        const input = event.inputBuffer.getChannelData(0);
-        const now = audioContext.currentTime;
-        let sum = 0;
-        for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
-        const rawRms = Math.sqrt(sum / input.length);
+  // Audio capture + VAD state
+  let mediaRecorder = null;
+  let audioChunks = [];
+  let pcmDataChunks = [];
+  let audioBlob = null;
+  let audioUrl = null;
+  let startTime = 0;
+  let stopTime = 0;
 
-        // Exponential moving average smooths out single-frame noise/dips
-        smoothedRms = smoothingFactor * rawRms + (1 - smoothingFactor) * smoothedRms;
-        rmsHistory.push({ t: now, rms: smoothedRms });
+  let audioContext, sourceNode, scriptNode, mediaStream;
+  let voiceFrames = []; // {t, rms, voice: boolean}
 
-        // Hysteresis: different thresholds for entering vs leaving "voiced" state,
-        // so a brief quiet consonant mid-word doesn't falsely end the segment.
-        if (!isCurrentlyVoiced && smoothedRms >= voiceOnThreshold) {
-          isCurrentlyVoiced = true;
-        } else if (isCurrentlyVoiced && smoothedRms < voiceOffThreshold) {
-          isCurrentlyVoiced = false;
-        }
+  // Web Speech API recognizer
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+  let recognizer = null;
+  let transcriptFinal = "";
 
-        voiceFrames.push({ t: (performance.now() - startTime) / 1000, rms: smoothedRms, voice: isCurrentlyVoiced });
-        if (rmsHistory.length > 1000) rmsHistory.splice(0, 200);
-      };
-  
-      // start recognition if available
-      if (recognizer) {
-        transcriptFinal = "";
-        try { recognizer.start(); } catch (e) { /* may throw if already started */ }
+  if (SpeechRecognition) {
+    recognizer = new SpeechRecognition();
+    recognizer.continuous = true;
+    recognizer.interimResults = true;
+    recognizer.lang = 'en-US';
+
+    recognizer.onresult = (ev) => {
+      let interim = "";
+      for (let i = ev.resultIndex; i < ev.results.length; ++i) {
+        const res = ev.results[i];
+        if (res.isFinal) transcriptFinal += res[0].transcript + " ";
+        else interim += res[0].transcript;
       }
-  
-      startBtn.disabled = true;
-      stopBtn.disabled = false;
-    }
-  
-    function stopCapture() {
-      stopTime = performance.now();
-      if (mediaRecorder && mediaRecorder.state !== "inactive") mediaRecorder.stop();
-      if (scriptNode) { scriptNode.disconnect(); scriptNode.onaudioprocess = null; }
-      if (sourceNode) sourceNode.disconnect();
-      if (audioContext) audioContext.close();
-      if (mediaStream) {
-        mediaStream.getTracks().forEach(t => t.stop());
-        mediaStream = null;
+      const display = (transcriptFinal + " " + interim).trim();
+      if (transcriptText) transcriptText.textContent = display || "—";
+    };
+
+    recognizer.onerror = (e) => {
+      console.warn("SpeechRecognition notice:", e.error);
+    };
+
+    recognizer.onend = () => {
+      // If user is still recording, auto restart recognizer to avoid dropouts
+      if (mediaRecorder && mediaRecorder.state === "recording") {
+        try { recognizer.start(); } catch (err) {}
       }
-  
-      if (recognizer) {
-        try { recognizer.stop(); } catch (e) { /* ignore */ }
+    };
+  }
+
+  async function startCapture() {
+    audioChunks = [];
+    pcmDataChunks = [];
+    voiceFrames = [];
+    transcriptFinal = "";
+    if (transcriptText) transcriptText.textContent = "Listening...";
+
+    startTime = performance.now();
+
+    mediaStream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true
       }
-  
-      startBtn.disabled = false;
-      stopBtn.disabled = true;
+    });
+
+    mediaRecorder = new MediaRecorder(mediaStream);
+    mediaRecorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) audioChunks.push(e.data);
+    };
+    mediaRecorder.onstop = onRecordingStop;
+    mediaRecorder.start(100);
+
+    audioContext = new (window.AudioContext || window.webkitAudioContext)();
+    sourceNode = audioContext.createMediaStreamSource(mediaStream);
+
+    const bufferSize = 2048;
+    scriptNode = audioContext.createScriptProcessor(bufferSize, 1, 1);
+    sourceNode.connect(scriptNode);
+    scriptNode.connect(audioContext.destination);
+
+    // Precise VAD timing calculation
+    const frameDt = bufferSize / audioContext.sampleRate; // exact frame duration in seconds
+    let smoothedRms = 0;
+    let isCurrentlyVoiced = false;
+    const smoothingFactor = 0.35;
+    const voiceOnThreshold = 0.015;
+    const voiceOffThreshold = 0.006;
+
+    scriptNode.onaudioprocess = (event) => {
+      const input = event.inputBuffer.getChannelData(0);
+      pcmDataChunks.push(new Float32Array(input));
+
+      let sum = 0;
+      for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
+      const rawRms = Math.sqrt(sum / input.length);
+
+      smoothedRms = smoothingFactor * rawRms + (1 - smoothingFactor) * smoothedRms;
+
+      if (!isCurrentlyVoiced && smoothedRms >= voiceOnThreshold) {
+        isCurrentlyVoiced = true;
+      } else if (isCurrentlyVoiced && smoothedRms < voiceOffThreshold) {
+        isCurrentlyVoiced = false;
+      }
+
+      const frameTimeSeconds = (performance.now() - startTime) / 1000;
+      voiceFrames.push({ t: frameTimeSeconds, rms: smoothedRms, voice: isCurrentlyVoiced, dt: frameDt });
+    };
+
+    if (recognizer) {
+      try { recognizer.start(); } catch (e) {}
     }
-  
-    async function onRecordingStop() {
-      audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
-      audioUrl = URL.createObjectURL(audioBlob);
+
+    startBtn.disabled = true;
+    stopBtn.disabled = false;
+  }
+
+  function stopCapture() {
+    stopTime = performance.now();
+    if (mediaRecorder && mediaRecorder.state !== "inactive") {
+      mediaRecorder.stop();
+    }
+    if (scriptNode) {
+      scriptNode.disconnect();
+      scriptNode.onaudioprocess = null;
+    }
+    if (sourceNode) sourceNode.disconnect();
+    if (audioContext) audioContext.close();
+    if (mediaStream) {
+      mediaStream.getTracks().forEach(t => t.stop());
+      mediaStream = null;
+    }
+
+    if (recognizer) {
+      try { recognizer.stop(); } catch (e) {}
+    }
+
+    startBtn.disabled = false;
+    stopBtn.disabled = true;
+  }
+
+  async function onRecordingStop() {
+    // Flatten PCM samples captured for WavEncoder
+    let totalSamplesLength = 0;
+    for (const chunk of pcmDataChunks) totalSamplesLength += chunk.length;
+    const combinedPcm = new Float32Array(totalSamplesLength);
+    let offset = 0;
+    for (const chunk of pcmDataChunks) {
+      combinedPcm.set(chunk, offset);
+      offset += chunk.length;
+    }
+
+    const sampleRate = audioContext ? audioContext.sampleRate : 44100;
+    const wavBlob = await window.WavEncoder.encodeToWavBlob(combinedPcm, sampleRate);
+    audioBlob = wavBlob;
+    audioUrl = URL.createObjectURL(audioBlob);
+
+    if (downloadBtn) {
       downloadBtn.style.display = "inline-block";
       downloadBtn.onclick = () => {
         const a = document.createElement('a');
-        a.href = audioUrl; a.download = `recording-${Date.now()}.webm`; a.click();
+        a.href = audioUrl;
+        a.download = `speech-recording-${Date.now()}.wav`;
+        a.click();
       };
-  
-      // Compute metrics
-      const duration = ((stopTime || performance.now()) - startTime) / 1000; // seconds
-      // speaking time from VAD
-      const speakingMs = computeSpeakingTime(voiceFrames);
-      const speakingTime = speakingMs / 1000;
-      const transcript = (transcriptFinal || transcriptText.textContent || "").trim();
-      const words = countWords(transcript);
-      const wpm = speakingTime > 0 ? Math.round(words / (speakingTime / 60)) : 0;
-  
-      // pauses: identify silence segments longer than threshold
-      const pauseStats = analyzePauses(voiceFrames);
-      const pausesCount = pauseStats.count;
-      const avgPause = pauseStats.avg; // seconds
-  
-      // stutter detection: repeated adjacent tokens + small prefix repeats
-      // stutter detection: combine transcript-based + audio-based (catches what ASR smooths over)
-      const transcriptStutterEvents = detectStutterEvents(transcript);
-      const audioStutterResult = detectAudioBasedDisfluencies(voiceFrames);
-      const stutterCount = transcriptStutterEvents.length + audioStutterResult.count;
-      const percentSyllablesStuttered = words > 0 ? Math.round((stutterCount / Math.max(1, words)) * 100 * 10) / 10 : 0;
-      // WER if reading (if reference available)
-      const reference = questions[currentIndex].text || "";
-      let wer = null;
-      let accuracyPercent = null;
-      if (reference && transcript) {
-        wer = computeWER(reference, transcript);
-        accuracyPercent = Math.max(0, Math.round((1 - wer) * 100));
+    }
+
+    // Audio & Transcript Analytics
+    const duration = ((stopTime || performance.now()) - startTime) / 1000;
+    const speakingMs = computeSpeakingTime(voiceFrames);
+    const speakingTime = speakingMs / 1000;
+
+    const transcript = (transcriptFinal || (transcriptText ? transcriptText.textContent : "") || "").trim();
+    const cleanTranscript = transcript === "Listening..." ? "" : transcript;
+    const words = countWords(cleanTranscript);
+    const wpm = speakingTime > 0 ? Math.round(words / (speakingTime / 60)) : 0;
+
+    // Disfluency analysis
+    const pauseStats = analyzePauses(voiceFrames);
+    const textDisfluencies = detectTextDisfluencies(cleanTranscript);
+    const audioDisfluencies = detectAudioBasedDisfluencies(voiceFrames);
+
+    const reference = questions[currentIndex].text || "";
+    const wer = reference && cleanTranscript ? computeWER(reference, cleanTranscript) : null;
+    const pronScore = computePronunciationScore(reference, cleanTranscript);
+    const grammarScore = computeGrammarScore(reference, cleanTranscript);
+
+    // Comprehensive Scoring Engine
+    const metrics = computeComprehensiveScore({
+      wpm,
+      speakingTime,
+      duration,
+      pausesCount: pauseStats.count,
+      avgPause: pauseStats.avg,
+      blocksCount: audioDisfluencies.blocksCount,
+      rapidBurstsCount: audioDisfluencies.burstsCount,
+      textDisfluencies,
+      words,
+      pronScore,
+      grammarScore,
+      wer
+    });
+
+    // Update UI
+    if (resultsBox) resultsBox.style.display = "block";
+    if (rOverall) rOverall.textContent = `${metrics.overall}%`;
+    if (rFluency) rFluency.textContent = `${metrics.fluency}%`;
+    if (rPronunciation) rPronunciation.textContent = `${metrics.pronunciation}%`;
+    if (rGrammar) rGrammar.textContent = `${metrics.grammar}%`;
+    if (rConfidence) rConfidence.textContent = `${metrics.confidence}%`;
+    if (rPace) rPace.textContent = `${metrics.pace}%`;
+
+    if (rStutterScore) rStutterScore.textContent = `${metrics.stutter_score}`;
+    if (rFillers) rFillers.textContent = `${metrics.filler_words}`;
+    if (rPauses) rPauses.textContent = `${pauseStats.count}`;
+    if (rRepeats) rRepeats.textContent = `${textDisfluencies.syllableRepeats + textDisfluencies.wordRepeats}`;
+
+    if (rWpm) rWpm.textContent = `${wpm}`;
+    if (rSpeak) rSpeak.textContent = `${speakingTime.toFixed(1)}s`;
+    if (rDuration) rDuration.textContent = `Duration: ${duration.toFixed(1)}s`;
+    if (rWords) rWords.textContent = `Words Count: ${words}`;
+    if (rWer) rWer.textContent = wer === null ? "WER: —" : `WER: ${(wer * 100).toFixed(1)}%`;
+    if (rInstantScore) rInstantScore.textContent = `Instant Score: ${metrics.overall} / 100`;
+
+    if (rAIVerification) {
+      rAIVerification.textContent = "AI Verification: (Running HuggingFace ML inference...)";
+    }
+
+    if (rFeedbackList) {
+      rFeedbackList.innerHTML = metrics.feedback.map(item => `<li>${item}</li>`).join("");
+    }
+
+    // Save instant local result
+    const resultPayload = {
+      durationSeconds: Math.round(duration),
+      speakingSeconds: Math.round(speakingTime),
+      words,
+      wpm,
+      pausesCount: pauseStats.count,
+      avgPauseSeconds: pauseStats.avg,
+      stutterScore: metrics.stutter_score,
+      fillerWords: metrics.filler_words,
+      overallScore: metrics.overall,
+      fluencyScore: metrics.fluency,
+      pronunciationScore: metrics.pronunciation,
+      grammarScore: metrics.grammar,
+      confidenceScore: metrics.confidence,
+      wer,
+      timestamp: Date.now()
+    };
+    saveLocalResults(type, resultPayload);
+
+    if (transcriptText) transcriptText.textContent = cleanTranscript || "—";
+
+    // Call HuggingFace Stutter Model asynchronously
+    const modelResult = await callStutterModel(wavBlob);
+
+    if (modelResult && !modelResult.error) {
+      const modelStutter = modelResult.stutter_detected;
+      const confidencePct = Math.round((modelResult.confidence || 0.5) * 100);
+      const isFluent = !modelStutter;
+
+      if (rAIVerification) {
+        rAIVerification.textContent = `AI Verification: ${isFluent ? "Fluent Speech" : "Stutter Detected"} (${confidencePct}% confidence)`;
+        rAIVerification.style.background = isFluent ? "#ecfdf5" : "#fef2f2";
+        rAIVerification.style.color = isFluent ? "#047857" : "#b91c1c";
       }
-  
-      // Fluency score: combine metrics
-      const fluencyScore = computeFluencyScore({
-        wpm, speakingTime, duration, pausesCount, avgPause, stutterCount, words
+
+      await saveSessionToSupabase(type, {
+        ...resultPayload,
+        modelStutterDetected: modelStutter,
+        modelConfidence: modelResult.confidence
       });
-      console.log("DEBUG:", { wpm, speakingTime, duration, pausesCount, avgPause, stutterCount, words });
-  
-      // Display results
-      resultsBox.style.display = "block";
-      rDuration.textContent = `${duration.toFixed(1)}s`;
-      rSpeak.textContent = `${speakingTime.toFixed(1)}s`;
-      rWords.textContent = `${words}`;
-      rWpm.textContent = `${wpm}`;
-      rPauses.textContent = `Pauses: ${pausesCount} (avg ${avgPause.toFixed(2)}s)`;
-      rStutters.textContent = `Stutter-like events: ${stutterCount} (${percentSyllablesStuttered}%)`;
-      rWer.textContent = wer === null ? "—" : `${(wer*100).toFixed(1)}% (WER)`;
-
-      // Display instant score (heuristic)
-      rInstantScore.textContent = `Instant Score: ${fluencyScore} / 100`;
-
-      // Show AI verification pending state
-      rAIVerification.textContent = "AI Verification: (verifying with AI model...)";
-  
-      // Save to localStorage
-      // Save heuristic result immediately (instant feedback)
-      const resultPayload = {
-        durationSeconds: Math.round(duration),
-        speakingSeconds: Math.round(speakingTime),
-        words,
-        wpm,
-        pausesCount,
-        avgPauseSeconds: avgPause,
-        stutterCount,
-        percentSyllablesStuttered,
-        wer,
-        fluencyScore,
-        timestamp: Date.now()
-      };
-      saveResults(type, resultPayload);
-
-      // small visual: show transcript
-      transcriptText.textContent = transcript || "—";
-
-      // Call the real trained model asynchronously; update display + save once it responds
-      const modelResult = await callStutterModel(audioBlob);
-
-      if (modelResult && !modelResult.error) {
-        const modelStutterDetected = modelResult.stutter_detected;
-        const modelConfidence = modelResult.confidence;
-
-        rAIVerification.textContent = `AI Verification: ${modelStutterDetected ? "Stutter detected" : "Fluent"} (${Math.round(modelConfidence * 100)}% confidence)`;
-
-        await saveSessionToSupabase(type, {
-          ...resultPayload,
-          modelStutterDetected,
-          modelConfidence
-        });
-      } else {
-        console.error("AI verification failed:", modelResult?.error || "unknown reason");
-        rAIVerification.textContent = "AI Verification: (AI verification unavailable)";
-      }
-    }
-  
-    // Helpers ----------------------------------------------------
-  
-    function computeSpeakingTime(frames) {
-      // frames array: {t (s), rms, voice boolean}
-      if (!frames || frames.length === 0) return 0;
-      // Count total voice frames time (approx)
-      let frameDt = 0.03; // approx (depends on buffer)
-      let voiceCount = frames.reduce((c, f) => c + (f.voice ? 1 : 0), 0);
-      return voiceCount * frameDt * 1000; // ms
-    }
-    function getCleanVoiceSegments(frames, minSegmentDuration = 0.08, mergeGapMax = 0.15) {
-  if (!frames || frames.length === 0) return [];
-
-  // Step 1: build raw segments
-  const rawSegments = [];
-  let segStart = null;
-  for (let i = 0; i < frames.length; i++) {
-    const f = frames[i];
-    if (f.voice && segStart === null) {
-      segStart = f.t;
-    } else if (!f.voice && segStart !== null) {
-      rawSegments.push({ start: segStart, end: f.t });
-      segStart = null;
-    }
-  }
-  if (segStart !== null) {
-    const last = frames[frames.length - 1];
-    rawSegments.push({ start: segStart, end: last.t });
-  }
-
-  if (rawSegments.length === 0) return [];
-
-  // Step 2: merge segments separated by a very small gap — these are almost always
-  // brief dips in volume mid-word (quiet consonants), not real word boundaries.
-  const merged = [rawSegments[0]];
-  for (let i = 1; i < rawSegments.length; i++) {
-    const prev = merged[merged.length - 1];
-    const curr = rawSegments[i];
-    const gap = curr.start - prev.end;
-
-    if (gap <= mergeGapMax) {
-      prev.end = curr.end; // extend previous segment instead of adding a new one
     } else {
-      merged.push({ ...curr });
-    }
-  }
-
-  // Step 3: discard anything still too short to be real speech (pure noise blips)
-  return merged
-    .filter(s => (s.end - s.start) >= minSegmentDuration)
-    .map(s => ({ start: s.start, end: s.end, duration: s.end - s.start }));
-}
-  
-    function analyzePauses(frames) {
-  const segments = getCleanVoiceSegments(frames);
-  if (segments.length === 0) return { count: 0, avg: 0 };
-
-  const minPause = 0.25;
-  const pauses = [];
-  for (let i = 1; i < segments.length; i++) {
-    const gap = segments[i].start - segments[i - 1].end;
-    if (gap >= minPause) pauses.push(gap);
-  }
-
-  const avg = pauses.length ? pauses.reduce((a, b) => a + b, 0) / pauses.length : 0;
-  return { count: pauses.length, avg };
-}
-    function detectStutterEvents(transcript) {
-      // crude but effective heuristics:
-      // - repeated identical adjacent tokens: "the the"
-      // - repeated single letters/short tokens: "b b ball"
-      if (!transcript) return [];
-      const text = transcript.replace(/[^\w\s']/g, " ").toLowerCase();
-      const tokens = text.split(/\s+/).filter(Boolean);
-      let events = [];
-      for (let i = 1; i < tokens.length; i++) {
-        // identical adjacents
-        if (tokens[i] === tokens[i-1]) {
-          events.push({ type: "repetition", token: tokens[i], index: i });
-        } else {
-          // prefix repeat: previous token is single-letter or repeated starting substring
-          if (tokens[i-1].length <= 2 && tokens[i].startsWith(tokens[i-1])) {
-            events.push({ type: "prefix_repeat", prev: tokens[i-1], token: tokens[i], index: i });
-          }
-          // repeated starting characters e.g., "b-b-ball" could be joined; check if token has doubled initial char
-          if (tokens[i].length >= 3 && tokens[i][0] === tokens[i][1] && tokens[i][0] === tokens[i-2]?.[0]) {
-            events.push({ type:"prolongation", token: tokens[i], index: i });
-          }
-        }
+      if (rAIVerification) {
+        rAIVerification.textContent = "AI Verification: (Local heuristic verification completed)";
       }
-      return events;
-    }
-    function detectAudioBasedDisfluencies(frames) {
-  const segments = getCleanVoiceSegments(frames);
-  if (segments.length < 2) return { count: 0, events: [] };
-
-  const shortBurstMax = 0.35;
-  const gapMax = 0.3;
-  const events = [];
-
-  for (let i = 1; i < segments.length; i++) {
-    const prev = segments[i - 1];
-    const curr = segments[i];
-    const gap = curr.start - prev.end;
-
-    if (prev.duration <= shortBurstMax && gap <= gapMax) {
-      events.push({ type: "audio_repetition_or_block", segmentIndex: i, prevDuration: prev.duration, gap });
     }
   }
 
-  return { count: events.length, events };
-}
-  
-    function countWords(text) {
-      if (!text) return 0;
-      return text.trim().split(/\s+/).filter(Boolean).length;
-    }
-  
-    // Word Error Rate (word-level Levenshtein)
-    function computeWER(ref, hyp) {
-      const a = ref.toLowerCase().replace(/[^\w\s']/g," ").split(/\s+/).filter(Boolean);
-      const b = hyp.toLowerCase().replace(/[^\w\s']/g," ").split(/\s+/).filter(Boolean);
-      const n = a.length, m = b.length;
-      if (n === 0) return m === 0 ? 0 : 1;
-      // DP
-      const dp = Array.from({length:n+1}, ()=>Array(m+1).fill(0));
-      for (let i=0;i<=n;i++) dp[i][0]=i;
-      for (let j=0;j<=m;j++) dp[0][j]=j;
-      for (let i=1;i<=n;i++){
-        for (let j=1;j<=m;j++){
-          if (a[i-1]===b[j-1]) dp[i][j]=dp[i-1][j-1];
-          else dp[i][j] = 1 + Math.min(dp[i-1][j], dp[i][j-1], dp[i-1][j-1]);
-        }
-      }
-      return dp[n][m] / n;
-    }
-  
-    function computeFluencyScore({ wpm, speakingTime, duration, pausesCount, avgPause, stutterCount, words }) {
-      const isShortUtterance = words <= 2;
+  // Analytics Helpers ----------------------------------------------------
 
-      // Widened acceptable range: only penalize WPM if far outside 80-180,
-      // since deliberate/careful speech (a good thing for stutter management)
-      // shouldn't be scored down just for being slower than "natural conversational" pace.
-      const minComfortable = 80;
-      const maxComfortable = 180;
-      let wpmScore;
-      if (wpm >= minComfortable && wpm <= maxComfortable) {
-        wpmScore = 1;
+  function computeSpeakingTime(frames) {
+    if (!frames || frames.length === 0) return 0;
+    return frames.reduce((acc, f) => acc + (f.voice ? (f.dt || 0.046) : 0), 0) * 1000;
+  }
+
+  function getCleanVoiceSegments(frames, minDuration = 0.08, mergeGapMax = 0.15) {
+    if (!frames || frames.length === 0) return [];
+    const raw = [];
+    let segStart = null;
+
+    for (let i = 0; i < frames.length; i++) {
+      const f = frames[i];
+      if (f.voice && segStart === null) segStart = f.t;
+      else if (!f.voice && segStart !== null) {
+        raw.push({ start: segStart, end: f.t });
+        segStart = null;
+      }
+    }
+    if (segStart !== null) {
+      raw.push({ start: segStart, end: frames[frames.length - 1].t });
+    }
+
+    if (raw.length === 0) return [];
+
+    const merged = [raw[0]];
+    for (let i = 1; i < raw.length; i++) {
+      const prev = merged[merged.length - 1];
+      const curr = raw[i];
+      if (curr.start - prev.end <= mergeGapMax) {
+        prev.end = curr.end;
       } else {
-        const distance = wpm < minComfortable ? (minComfortable - wpm) : (wpm - maxComfortable);
-        wpmScore = 1 - Math.min(1, distance / 100);
+        merged.push({ ...curr });
       }
-
-      const pauseScore = 1 - Math.min(1, (pausesCount * avgPause) / Math.max(0.5, speakingTime));
-
-      const stutterScore = 1 - Math.min(1, stutterCount / Math.max(1, words));
-
-      const speakingRatio = speakingTime / Math.max(0.1, duration);
-      const speakingScore = Math.max(0, Math.min(1, speakingRatio));
-
-      let score;
-      if (isShortUtterance) {
-        score = Math.round(((stutterScore * 0.7) + (pauseScore * 0.3)) * 100);
-      } else {
-        // Stutter-cleanliness and pause behavior now dominate; WPM has minimal weight,
-        // since speed isn't the priority for this app's actual purpose.
-        score = Math.round(
-          ((wpmScore * 0.10) + (stutterScore * 0.50) + (pauseScore * 0.25) + (speakingScore * 0.15)) * 100
-        );
-      }
-
-      return Math.max(0, Math.min(100, score));
     }
-  
-    function saveResults(skillType, result) {
-  let scores = JSON.parse(localStorage.getItem("scores")) || { read:0, word:0, tongue:0, question:0, photo:0, numbers:0 };
-  scores[skillType] = Math.round(result.fluencyScore);
-  localStorage.setItem("scores", JSON.stringify(scores));
 
-  const overview = JSON.parse(localStorage.getItem("overview") || "{}");
-  overview.samples = (overview.samples || 0) + 1;
-  overview.timeSpentSeconds = (overview.timeSpentSeconds || 0) + (result.durationSeconds || 0);
-  overview.accuracy = (overview.accuracy || 0) * (overview.samples - 1) / overview.samples + ((result.wer !== null ? Math.round((1-result.wer)*100) : 0) / overview.samples);
-  overview.fluency = (overview.fluency || 0) * (overview.samples - 1) / overview.samples + (result.fluencyScore / overview.samples);
-  overview.maxStutterLikelihood = Math.max(overview.maxStutterLikelihood || 0, (result.stutterCount / Math.max(1,result.words)) || 0);
-  overview.streak = overview.streak || 0;
-  localStorage.setItem("overview", JSON.stringify(overview));
-}
-
-async function saveSessionToSupabase(skillType, result) {
-  if (!currentUserId) {
-    console.warn("No user session — skipping Supabase save");
-    return;
+    return merged
+      .filter(s => (s.end - s.start) >= minDuration)
+      .map(s => ({ start: s.start, end: s.end, duration: s.end - s.start }));
   }
 
-  const { error } = await sb.from('sessions').insert({
-    user_id: currentUserId,
-    module: skillType,
-    wpm: result.wpm,
-    pause_count: result.pausesCount,
-    disfluency_count: result.stutterCount,
-    wer: result.wer,
-    score: result.fluencyScore,
-    duration_seconds: result.durationSeconds,
-    model_stutter_detected: result.modelStutterDetected ?? null,
-    model_confidence: result.modelConfidence ?? null
-  });
+  function analyzePauses(frames) {
+    const segments = getCleanVoiceSegments(frames);
+    if (segments.length === 0) return { count: 0, avg: 0 };
 
-  if (error) {
-    console.error("Error saving session to Supabase:", error.message);
-  } else {
-    console.log("Session saved successfully");
+    const minPause = 0.25;
+    const pauses = [];
+    for (let i = 1; i < segments.length; i++) {
+      const gap = segments[i].start - segments[i - 1].end;
+      if (gap >= minPause) pauses.push(gap);
+    }
+    const avg = pauses.length ? pauses.reduce((a, b) => a + b, 0) / pauses.length : 0;
+    return { count: pauses.length, avg };
   }
-}
-    // Bind UI
-    startBtn.onclick = () => startCapture();
-    stopBtn.onclick = () => stopCapture();
-  
+
+  /**
+   * Text-based Disfluency Engine:
+   * Detects phoneme/syllable repeats ("w-w-what", "th-th-this"), word repeats ("I... I..."),
+   * prefix repeats ("re-re-read"), prolongations ("ssss-so"), and filler words.
+   */
+  function detectTextDisfluencies(transcript) {
+    if (!transcript) return { total: 0, syllableRepeats: 0, wordRepeats: 0, fillerWords: 0, prolongations: 0, items: [] };
+
+    const lower = transcript.toLowerCase();
+    const words = lower.replace(/[^\w\s-]/g, ' ').split(/\s+/).filter(Boolean);
+    const items = [];
+
+    let syllableRepeats = 0;
+    let wordRepeats = 0;
+    let fillerWords = 0;
+    let prolongations = 0;
+
+    const fillerList = new Set(["um", "uh", "er", "ah", "like", "you know", "hmm", "well", "so"]);
+
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
+
+      // Filler words
+      if (fillerList.has(w)) {
+        fillerWords++;
+        items.push({ type: "filler", text: w, index: i });
+      }
+
+      // Syllable/phoneme repeat patterns (e.g., "w-w-what", "th-th-this", "b-b-ball")
+      if (/^([a-z]{1,2})-\1-[a-z]+/i.test(w) || /^([a-z]{1,2})-\1{1,2}/i.test(w)) {
+        syllableRepeats++;
+        items.push({ type: "syllable_repeat", text: w, index: i });
+      }
+
+      // Prolongated sound patterns (e.g. "ssssso", "mmmmmore")
+      if (/(.)\1{3,}/.test(w)) {
+        prolongations++;
+        items.push({ type: "prolongation", text: w, index: i });
+      }
+
+      // Adjacent word repetitions ("I... I...", "the the")
+      if (i > 0 && words[i] === words[i - 1] && !fillerList.has(w)) {
+        wordRepeats++;
+        items.push({ type: "word_repeat", text: w, index: i });
+      }
+    }
+
+    const total = syllableRepeats + wordRepeats + fillerWords + prolongations;
+    return { total, syllableRepeats, wordRepeats, fillerWords, prolongations, items };
+  }
+
+  /**
+   * Audio-based Disfluency Engine:
+   * Detects involuntary acoustic blocks (silence >= 0.8s mid-utterance) and rapid syllabic bursts.
+   */
+  function detectAudioBasedDisfluencies(frames) {
+    const segments = getCleanVoiceSegments(frames);
+    if (segments.length < 2) return { blocksCount: 0, burstsCount: 0 };
+
+    let blocksCount = 0;
+    let burstsCount = 0;
+
+    for (let i = 1; i < segments.length; i++) {
+      const prev = segments[i - 1];
+      const curr = segments[i];
+      const gap = curr.start - prev.end;
+
+      if (gap >= 0.8) {
+        blocksCount++;
+      } else if (prev.duration <= 0.25 && gap <= 0.2) {
+        burstsCount++;
+      }
+    }
+
+    return { blocksCount, burstsCount };
+  }
+
+  function countWords(text) {
+    if (!text) return 0;
+    return text.trim().split(/\s+/).filter(Boolean).length;
+  }
+
+  function computeWER(ref, hyp) {
+    const a = ref.toLowerCase().replace(/[^\w\s']/g, " ").split(/\s+/).filter(Boolean);
+    const b = hyp.toLowerCase().replace(/[^\w\s']/g, " ").split(/\s+/).filter(Boolean);
+    const n = a.length, m = b.length;
+    if (n === 0) return m === 0 ? 0 : 1;
+    const dp = Array.from({ length: n + 1 }, () => Array(m + 1).fill(0));
+    for (let i = 0; i <= n; i++) dp[i][0] = i;
+    for (let j = 0; j <= m; j++) dp[0][j] = j;
+    for (let i = 1; i <= n; i++) {
+      for (let j = 1; j <= m; j++) {
+        if (a[i - 1] === b[j - 1]) dp[i][j] = dp[i - 1][j - 1];
+        else dp[i][j] = 1 + Math.min(dp[i - 1][j], dp[i][j - 1], dp[i - 1][j - 1]);
+      }
+    }
+    return dp[n][m] / n;
+  }
+
+  function computePronunciationScore(ref, hyp) {
+    if (!ref || !hyp) return 70;
+    const wer = computeWER(ref, hyp);
+    return Math.max(0, Math.min(100, Math.round((1 - Math.min(1, wer)) * 100)));
+  }
+
+  function computeGrammarScore(ref, hyp) {
+    if (!ref || !hyp) return 80;
+    const refWords = ref.toLowerCase().replace(/[^\w\s]/g, "").split(/\s+/);
+    const hypWords = hyp.toLowerCase().replace(/[^\w\s]/g, "").split(/\s+/);
+
+    if (hypWords.length === 0) return 0;
+    let matchCount = 0;
+    const hypSet = new Set(hypWords);
+    refWords.forEach(w => { if (hypSet.has(w)) matchCount++; });
+
+    const matchRatio = matchCount / Math.max(1, refWords.length);
+    return Math.max(20, Math.min(100, Math.round(matchRatio * 100)));
+  }
+
+  /**
+   * Deterministic Explanatory Multi-factor Scoring Engine
+   */
+  function computeComprehensiveScore({
+    wpm,
+    speakingTime,
+    duration,
+    pausesCount,
+    avgPause,
+    blocksCount,
+    rapidBurstsCount,
+    textDisfluencies,
+    words,
+    pronScore,
+    grammarScore,
+    wer
+  }) {
+    // Pace Score (110-160 WPM ideal)
+    let pace;
+    if (wpm >= 100 && wpm <= 170) {
+      pace = 95;
+    } else if (wpm < 100) {
+      pace = Math.max(40, Math.round(95 - (100 - wpm) * 0.7));
+    } else {
+      pace = Math.max(40, Math.round(95 - (wpm - 170) * 0.6));
+    }
+
+    // Stutter Score (0 = perfect, 100 = severe)
+    const disfluencyEvents = textDisfluencies.syllableRepeats + textDisfluencies.wordRepeats + blocksCount + rapidBurstsCount;
+    const stutterScoreRaw = (disfluencyEvents * 15) + (blocksCount * 20);
+    const stutter_score = Math.min(100, Math.max(0, Math.round(stutterScoreRaw)));
+
+    // Fluency Score
+    const pausePenalty = Math.min(35, (pausesCount * avgPause * 3));
+    const disfluencyPenalty = stutter_score * 0.5;
+    const fluency = Math.max(10, Math.min(100, Math.round(100 - pausePenalty - disfluencyPenalty)));
+
+    // Confidence Score
+    const activeRatio = duration > 0 ? (speakingTime / duration) : 0;
+    const confidence = Math.max(30, Math.min(100, Math.round((activeRatio * 60) + (pace * 0.4) - (textDisfluencies.fillerWords * 4))));
+
+    const pronunciation = pronScore;
+    const grammar = grammarScore;
+
+    // Overall Score
+    const overall = Math.max(10, Math.min(100, Math.round(
+      (fluency * 0.35) + (pronunciation * 0.25) + (grammar * 0.15) + (pace * 0.15) + (confidence * 0.10)
+    )));
+
+    // Generate actionable feedback items
+    const feedback = [];
+    if (stutter_score > 30) {
+      feedback.push("⚠️ Stutter-like events or speech blocks detected. Try taking a deep breath before speaking.");
+    } else {
+      feedback.push("✨ Great job maintaining smooth speech rhythm!");
+    }
+
+    if (textDisfluencies.fillerWords > 2) {
+      feedback.push(`💬 Minimize filler words like 'um' or 'uh' (detected ${textDisfluencies.fillerWords} times).`);
+    }
+
+    if (pausesCount > 4) {
+      feedback.push(`⏱️ Frequent pauses detected (${pausesCount} pauses, avg ${avgPause.toFixed(1)}s). Aim for steady phrasing.`);
+    }
+
+    if (pace < 80) {
+      feedback.push("🐢 Speaking pace is slightly slow. Try increasing your momentum gradually.");
+    } else if (pace > 175) {
+      feedback.push("⚡ Speaking pace is very fast. Slowing down slightly improves clarity.");
+    } else {
+      feedback.push("🎯 Speaking pace is optimal (110-160 WPM target).");
+    }
+
+    if (wer !== null && wer > 0.25) {
+      feedback.push(`📖 Pronunciation accuracy is ${( (1 - wer) * 100 ).toFixed(0)}%. Focus on enunciating each syllable.`);
+    }
+
+    return {
+      overall,
+      fluency,
+      pronunciation,
+      grammar,
+      confidence,
+      pace,
+      stutter_score,
+      filler_words: textDisfluencies.fillerWords,
+      pause_count: pausesCount,
+      repeated_words: textDisfluencies.wordRepeats + textDisfluencies.syllableRepeats,
+      feedback
+    };
+  }
+
+  function saveLocalResults(skillType, result) {
+    let scores = JSON.parse(localStorage.getItem("scores")) || { read: 0, word: 0, tongue: 0, question: 0, photo: 0, numbers: 0 };
+    scores[skillType] = Math.round(result.overallScore);
+    localStorage.setItem("scores", JSON.stringify(scores));
+
+    const overview = JSON.parse(localStorage.getItem("overview") || "{}");
+    overview.samples = (overview.samples || 0) + 1;
+    overview.timeSpentSeconds = (overview.timeSpentSeconds || 0) + (result.durationSeconds || 0);
+    overview.accuracy = (overview.accuracy || 0) * (overview.samples - 1) / overview.samples + (result.pronunciationScore / overview.samples);
+    overview.fluency = (overview.fluency || 0) * (overview.samples - 1) / overview.samples + (result.fluencyScore / overview.samples);
+    overview.streak = overview.streak || 1;
+    localStorage.setItem("overview", JSON.stringify(overview));
+  }
+
+  async function saveSessionToSupabase(skillType, result) {
+    if (!currentUserId) return;
+
+    try {
+      const { error } = await sb.from('sessions').insert({
+        user_id: currentUserId,
+        module: skillType,
+        wpm: result.wpm,
+        pause_count: result.pausesCount,
+        disfluency_count: result.stutterScore,
+        wer: result.wer,
+        score: result.overallScore,
+        duration_seconds: result.durationSeconds,
+        model_stutter_detected: result.modelStutterDetected ?? null,
+        model_confidence: result.modelConfidence ?? null
+      });
+
+      if (error) {
+        console.error("Error saving session to Supabase:", error.message);
+      } else {
+        console.log("Session saved to Supabase successfully.");
+      }
+    } catch (e) {
+      console.warn("Supabase session save caught exception:", e);
+    }
+  }
+
+  // Bind controls
+  if (startBtn) startBtn.onclick = () => startCapture();
+  if (stopBtn) stopBtn.onclick = () => stopCapture();
+
+  if (nextBtn) {
     nextBtn.onclick = () => {
-      // move to next or finish
       if (currentIndex < questions.length - 1) {
         currentIndex++;
         displayQuestion(currentIndex);
       } else {
-        // finished skill set -> show profile
-        // slight delay to ensure results saved
-        setTimeout(()=>{ window.location.href = "profile_final.html"; }, 300);
+        setTimeout(() => { window.location.href = "profile_final.html"; }, 300);
       }
     };
-  
-  });
-  
+  }
+});

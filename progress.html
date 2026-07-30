@@ -3,9 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Progress - Ishita Mehra</title>
+  <title>Progress - FluentMe</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="supabaseClient.js"></script>
 </head>
 <body class="bg-gray-100">
   <div class="flex">
@@ -33,21 +35,21 @@
 
     <!-- Main Content -->
     <main class="flex-1 p-8 space-y-8">
-      <h1 class="text-3xl font-bold mb-6">📈 Progress - Ishita Mehra</h1>
+      <h1 id="progress-heading" class="text-3xl font-bold mb-6">📈 Progress Dashboard</h1>
 
       <!-- Progress Summary -->
       <div class="grid grid-cols-3 gap-6">
         <div class="bg-white rounded-2xl shadow p-6 text-center">
           <h2 class="text-lg font-semibold text-gray-600">Total XP</h2>
-          <p class="text-3xl font-bold text-blue-600">2,800</p>
+          <p id="total-xp" class="text-3xl font-bold text-blue-600">0</p>
         </div>
         <div class="bg-white rounded-2xl shadow p-6 text-center">
           <h2 class="text-lg font-semibold text-gray-600">Current Streak</h2>
-          <p class="text-3xl font-bold text-orange-500">🔥 5 days</p>
+          <p id="current-streak" class="text-3xl font-bold text-orange-500">🔥 0 days</p>
         </div>
         <div class="bg-white rounded-2xl shadow p-6 text-center">
           <h2 class="text-lg font-semibold text-gray-600">Level</h2>
-          <p class="text-3xl font-bold text-green-600">Intermediate</p>
+          <p id="user-level" class="text-3xl font-bold text-green-600">Beginner</p>
         </div>
       </div>
 
@@ -69,70 +71,160 @@
       <!-- Milestones -->
       <div class="bg-white rounded-2xl shadow p-6">
         <h2 class="text-xl font-semibold mb-4">Milestones</h2>
-        <ul class="space-y-3 text-gray-700">
-          <li>✅ Completed 20 practice sessions</li>
-          <li>✅ Improved pronunciation accuracy by 12%</li>
-          <li>🔥 Maintained a 5-day streak</li>
-          <li>🏆 Reached Intermediate Level</li>
+        <ul id="milestones-list" class="space-y-3 text-gray-700">
+          <li>⏳ Practice sessions will unlock milestones.</li>
         </ul>
       </div>
     </main>
   </div>
 
-  <!-- Charts Script -->
+  <!-- Dynamic Progress Script -->
   <script>
-    // Line Chart (XP Growth)
-    const ctxLine = document.getElementById('lineChart').getContext('2d');
-    new Chart(ctxLine, {
-      type: 'line',
-      data: {
-        labels: ['Day 1','Day 2','Day 3','Day 4','Day 5'],
-        datasets: [{
-          label: 'XP Earned',
-          data: [400, 950, 1600, 2200, 2800],
-          borderColor: '#3b82f6',
-          backgroundColor: 'rgba(59,130,246,0.2)',
-          fill: true,
-          tension: 0.4,
-          borderWidth: 3
-        }]
-      },
-      options: {
-        responsive: true,
-        plugins: { legend: { display: false } },
-        scales: {
-          y: { beginAtZero: true, grid: { drawBorder: false } },
-          x: { grid: { display: false } }
-        }
-      }
-    });
+    async function initProgress() {
+      let username = "User";
+      let sessions = [];
 
-    // Radar Chart (Skills)
-    const ctxRadar = document.getElementById('radarChart').getContext('2d');
-    new Chart(ctxRadar, {
-      type: 'radar',
-      data: {
-        labels: ['Pronunciation', 'Fluency', 'Confidence', 'Clarity', 'Consistency'],
-        datasets: [{
-          label: 'Skill Level',
-          data: [75, 70, 80, 68, 72], // Ishita's skills
-          backgroundColor: 'rgba(16,185,129,0.2)',
-          borderColor: '#10b981',
-          borderWidth: 2,
-          pointBackgroundColor: '#10b981'
-        }]
-      },
-      options: {
-        responsive: true,
-        scales: {
-          r: {
-            beginAtZero: true,
-            angleLines: { color: '#ddd' },
-            grid: { color: '#eee' }
+      try {
+        const { data: { session } } = await sb.auth.getSession();
+        if (session) {
+          const user = session.user;
+          const { data: profile } = await sb.from('profiles').select('username').eq('id', user.id).single();
+          if (profile && profile.username) username = profile.username;
+
+          const { data: userSessions } = await sb.from('sessions')
+            .select('*')
+            .eq('user_id', user.id)
+            .order('created_at', { ascending: true });
+
+          if (userSessions) sessions = userSessions;
+        }
+      } catch (e) {
+        console.warn("Using local session data fallback:", e);
+      }
+
+      document.getElementById('progress-heading').textContent = `📈 Progress - ${username}`;
+
+      const totalXp = Math.max(0, sessions.length * 50);
+      document.getElementById('total-xp').textContent = totalXp.toLocaleString();
+
+      const streak = calculateStreak(sessions);
+      document.getElementById('current-streak').textContent = `🔥 ${streak} day${streak === 1 ? '' : 's'}`;
+
+      const level = sessions.length >= 30 ? 'Advanced' : sessions.length >= 10 ? 'Intermediate' : 'Beginner';
+      document.getElementById('user-level').textContent = level;
+
+      // Build XP Growth Line Chart
+      const lineLabels = sessions.length > 0
+        ? sessions.map((s, idx) => `Session ${idx + 1}`)
+        : ['Day 1', 'Day 2', 'Day 3', 'Day 4', 'Day 5'];
+      
+      let cumulativeXp = 0;
+      const lineData = sessions.length > 0
+        ? sessions.map(() => { cumulativeXp += 50; return cumulativeXp; })
+        : [0, 0, 0, 0, 0];
+
+      const ctxLine = document.getElementById('lineChart').getContext('2d');
+      new Chart(ctxLine, {
+        type: 'line',
+        data: {
+          labels: lineLabels,
+          datasets: [{
+            label: 'XP Earned',
+            data: lineData,
+            borderColor: '#3b82f6',
+            backgroundColor: 'rgba(59,130,246,0.2)',
+            fill: true,
+            tension: 0.4,
+            borderWidth: 3
+          }]
+        },
+        options: {
+          responsive: true,
+          plugins: { legend: { display: false } },
+          scales: {
+            y: { beginAtZero: true, grid: { drawBorder: false } },
+            x: { grid: { display: false } }
           }
         }
+      });
+
+      // Build Radar Chart (Skills)
+      const avgScore = sessions.length > 0
+        ? Math.round(sessions.reduce((a, b) => a + (b.score || 0), 0) / sessions.length)
+        : 70;
+      const avgPause = sessions.length > 0
+        ? Math.max(50, Math.round(100 - (sessions.reduce((a, b) => a + (b.pause_count || 0), 0) / sessions.length) * 10))
+        : 75;
+
+      const ctxRadar = document.getElementById('radarChart').getContext('2d');
+      new Chart(ctxRadar, {
+        type: 'radar',
+        data: {
+          labels: ['Pronunciation', 'Fluency', 'Confidence', 'Clarity', 'Consistency'],
+          datasets: [{
+            label: 'Skill Level',
+            data: [avgScore, avgPause, Math.min(100, avgScore + 5), Math.max(50, avgScore - 5), Math.min(100, 60 + streak * 5)],
+            backgroundColor: 'rgba(16,185,129,0.2)',
+            borderColor: '#10b981',
+            borderWidth: 2,
+            pointBackgroundColor: '#10b981'
+          }]
+        },
+        options: {
+          responsive: true,
+          scales: {
+            r: {
+              beginAtZero: true,
+              max: 100,
+              angleLines: { color: '#ddd' },
+              grid: { color: '#eee' }
+            }
+          }
+        }
+      });
+
+      // Update Milestones
+      const milestonesList = document.getElementById('milestones-list');
+      const milestones = [];
+      if (sessions.length >= 1) milestones.push(`✅ Completed your first speech practice session`);
+      if (sessions.length >= 5) milestones.push(`✅ Completed 5 practice sessions`);
+      if (sessions.length >= 20) milestones.push(`✅ Completed 20 practice sessions`);
+      if (streak >= 3) milestones.push(`🔥 Maintained a ${streak}-day streak`);
+      if (avgScore >= 80) milestones.push(`🎯 Achieved an average fluency score over 80%`);
+      if (sessions.length >= 10) milestones.push(`🏆 Reached Intermediate Level`);
+
+      if (milestones.length === 0) {
+        milestones.push(`🚀 Complete practice sessions to unlock milestones!`);
       }
-    });
+
+      milestonesList.innerHTML = milestones.map(m => `<li>${m}</li>`).join("");
+    }
+
+    function calculateStreak(sessions) {
+      if (!sessions || sessions.length === 0) return 0;
+      const dates = [...new Set(sessions.map(s => new Date(s.created_at).toDateString()))];
+      const sortedDates = dates.map(d => new Date(d)).sort((a, b) => b - a);
+
+      let streak = 0;
+      let cursor = new Date();
+      cursor.setHours(0, 0, 0, 0);
+
+      for (let i = 0; i < sortedDates.length; i++) {
+        const sessionDate = new Date(sortedDates[i]);
+        sessionDate.setHours(0, 0, 0, 0);
+        const diffDays = Math.round((cursor - sessionDate) / (1000 * 60 * 60 * 24));
+
+        if (diffDays === 0 || diffDays === 1) {
+          streak++;
+          cursor = sessionDate;
+        } else {
+          break;
+        }
+      }
+      return streak;
+    }
+
+    initProgress();
   </script>
 </body>
 </html>

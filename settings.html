@@ -3,9 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Settings - Speech Coach</title>
+  <title>Settings - FluentMe</title>
   <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://kit.fontawesome.com/yourfontawesomekit.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="supabaseClient.js"></script>
 </head>
 <body class="bg-gray-100 transition-colors duration-300" id="body">
   <div class="flex">
@@ -19,7 +20,7 @@
         <a href="as.html" class="flex items-center py-3 px-6 hover:bg-blue-800 transition">
           <span class="ml-3">Practice</span>
         </a>
-        <a href="#" class="flex items-center py-3 px-6 hover:bg-blue-800 transition">
+        <a href="progress.html" class="flex items-center py-3 px-6 hover:bg-blue-800 transition">
           <span class="ml-3">Progress</span>
         </a>
         <a href="leaderboard.html" class="flex items-center py-3 px-6 hover:bg-blue-800 transition">
@@ -38,25 +39,26 @@
       <!-- Profile Settings -->
       <div class="bg-white rounded-2xl shadow p-6 dark:bg-gray-800 dark:text-white transition">
         <h2 class="text-xl font-semibold mb-4">👤 Profile Settings</h2>
-        <form class="space-y-4">
+        <form id="profile-form" class="space-y-4">
           <div>
-            <label class="block text-gray-700 dark:text-gray-300">Full Name</label>
-            <input type="text" value="Ishita Mehra" class="w-full p-3 border rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white">
+            <label class="block text-gray-700 dark:text-gray-300">Full Name / Username</label>
+            <input type="text" id="setting-name" placeholder="Your Name" class="w-full p-3 border rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white" required>
           </div>
           <div>
             <label class="block text-gray-700 dark:text-gray-300">Email</label>
-            <input type="email" value="ishita.mehra@example.com" class="w-full p-3 border rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white">
+            <input type="email" id="setting-email" placeholder="Your Email" class="w-full p-3 border rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white" readonly disabled style="opacity: 0.7;">
           </div>
           <div>
             <label class="block text-gray-700 dark:text-gray-300">Preferred Language</label>
             <select class="w-full p-3 border rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-gray-700 dark:border-gray-600 dark:text-white">
               <option>English</option>
               <option>Hindi</option>
-              <option>Punjabi</option>
-              <option>Tamil</option>
+              <option>Spanish</option>
+              <option>French</option>
             </select>
           </div>
-          <button type="submit" class="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700">Save Changes</button>
+          <button type="submit" id="save-profile-btn" class="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700">Save Changes</button>
+          <p id="profile-status" class="text-sm font-medium" style="display: none;"></p>
         </form>
       </div>
 
@@ -69,7 +71,7 @@
             <button id="darkToggle" class="px-4 py-2 bg-gray-200 dark:bg-gray-700 rounded-lg hover:bg-gray-300 dark:hover:bg-gray-600">Toggle</button>
           </div>
           <div class="flex items-center justify-between">
-            <label class="text-gray-700 dark:text-gray-300">Enable Notifications</label>
+            <label class="text-gray-700 dark:text-gray-300">Enable Speech Feedback Sounds</label>
             <input type="checkbox" class="h-5 w-5 text-blue-600 rounded" checked>
           </div>
         </div>
@@ -78,22 +80,90 @@
       <!-- Account -->
       <div class="bg-white rounded-2xl shadow p-6 dark:bg-gray-800 dark:text-white transition">
         <h2 class="text-xl font-semibold mb-4">🔐 Account</h2>
-        <div class="space-y-4">
-          <button class="px-6 py-2 bg-yellow-500 text-white rounded-lg hover:bg-yellow-600">Change Password</button>
-          <button class="px-6 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700">Logout</button>
+        <div class="space-y-4 flex flex-col sm:flex-row gap-4">
+          <button id="logoutBtn" class="px-6 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700">Logout</button>
         </div>
       </div>
     </main>
   </div>
 
-  <!-- Dark Mode Script -->
+  <!-- Settings Logic -->
   <script>
-    const toggle = document.getElementById("darkToggle");
-    const body = document.getElementById("body");
+    let currentUserId = null;
 
-    toggle.addEventListener("click", () => {
-      body.classList.toggle("dark");
+    async function initSettings() {
+      // Restore theme
+      const savedTheme = localStorage.getItem("theme");
+      if (savedTheme === "dark") {
+        document.body.classList.add("dark");
+      }
+
+      try {
+        const { data: { session } } = await sb.auth.getSession();
+        if (!session) {
+          window.location.href = "login.html";
+          return;
+        }
+        const user = session.user;
+        currentUserId = user.id;
+
+        document.getElementById('setting-email').value = user.email || '';
+
+        const { data: profile } = await sb.from('profiles').select('username').eq('id', user.id).single();
+        if (profile && profile.username) {
+          document.getElementById('setting-name').value = profile.username;
+        }
+      } catch (e) {
+        console.warn("Auth initialization error in settings:", e);
+      }
+    }
+
+    // Profile form submission
+    document.getElementById('profile-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const statusEl = document.getElementById('profile-status');
+      const btn = document.getElementById('save-profile-btn');
+      const newName = document.getElementById('setting-name').value.trim();
+
+      if (!currentUserId || !newName) return;
+
+      btn.disabled = true;
+      btn.textContent = "Saving...";
+
+      try {
+        const { error } = await sb.from('profiles').upsert({ id: currentUserId, username: newName });
+        if (error) {
+          statusEl.style.color = "#dc2626";
+          statusEl.textContent = "Failed to update profile: " + error.message;
+        } else {
+          statusEl.style.color = "#16a34a";
+          statusEl.textContent = "Profile updated successfully!";
+        }
+      } catch (err) {
+        statusEl.style.color = "#dc2626";
+        statusEl.textContent = "Error updating profile.";
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Save Changes";
+        statusEl.style.display = "block";
+      }
     });
+
+    // Dark Mode Toggle
+    const darkToggle = document.getElementById("darkToggle");
+    darkToggle.addEventListener("click", () => {
+      document.body.classList.toggle("dark");
+      const isDark = document.body.classList.contains("dark");
+      localStorage.setItem("theme", isDark ? "dark" : "light");
+    });
+
+    // Logout
+    document.getElementById('logoutBtn').addEventListener('click', async () => {
+      await sb.auth.signOut();
+      window.location.href = "login.html";
+    });
+
+    initSettings();
   </script>
 </body>
 </html>

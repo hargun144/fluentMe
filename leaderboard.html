@@ -3,9 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Leaderboard - Speech Coach</title>
+  <title>Leaderboard - FluentMe</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="supabaseClient.js"></script>
 </head>
 <body class="bg-gray-100">
   <div class="flex">
@@ -19,7 +21,7 @@
         <a href="as.html" class="flex items-center py-3 px-6 hover:bg-blue-800 transition">
           <span class="ml-3">Practice</span>
         </a>
-        <a href="#" class="flex items-center py-3 px-6 hover:bg-blue-800 transition">
+        <a href="progress.html" class="flex items-center py-3 px-6 hover:bg-blue-800 transition">
           <span class="ml-3">Progress</span>
         </a>
         <a href="leaderboard.html" class="flex items-center py-3 px-6 bg-blue-800 rounded-l-lg">
@@ -34,23 +36,23 @@
     <!-- Main Content -->
     <main class="flex-1 p-8">
       <h1 class="text-3xl font-bold mb-6">Leaderboard</h1>
-      
+
       <!-- Top 3 Cards -->
-      <div class="grid grid-cols-3 gap-6 mb-8">
+      <div class="grid grid-cols-3 gap-6 mb-8" id="top-cards">
         <div class="bg-white rounded-2xl shadow p-6 text-center">
           <span class="text-4xl">🥇</span>
-          <h2 class="mt-2 font-bold text-xl">Aarav Sharma</h2>
-          <p class="text-gray-600">Advanced • 3200 XP</p>
+          <h2 id="top1-name" class="mt-2 font-bold text-xl">Loading...</h2>
+          <p id="top1-meta" class="text-gray-600">—</p>
         </div>
         <div class="bg-white rounded-2xl shadow p-6 text-center">
           <span class="text-4xl">🥈</span>
-          <h2 class="mt-2 font-bold text-xl">Ishita Mehra</h2>
-          <p class="text-gray-600">Intermediate • 2800 XP</p>
+          <h2 id="top2-name" class="mt-2 font-bold text-xl">Loading...</h2>
+          <p id="top2-meta" class="text-gray-600">—</p>
         </div>
         <div class="bg-white rounded-2xl shadow p-6 text-center">
           <span class="text-4xl">🥉</span>
-          <h2 class="mt-2 font-bold text-xl">Rohan Verma</h2>
-          <p class="text-gray-600">Beginner • 2100 XP</p>
+          <h2 id="top3-name" class="mt-2 font-bold text-xl">Loading...</h2>
+          <p id="top3-meta" class="text-gray-600">—</p>
         </div>
       </div>
 
@@ -66,35 +68,8 @@
               <th class="py-3 px-4">Streak</th>
             </tr>
           </thead>
-          <tbody>
-            <tr class="border-b hover:bg-gray-50">
-              <td class="py-3 px-4 font-bold">1</td>
-              <td class="py-3 px-4">Aarav Sharma</td>
-              <td class="py-3 px-4">Advanced</td>
-              <td class="py-3 px-4">3200</td>
-              <td class="py-3 px-4">🔥 7 days</td>
-            </tr>
-            <tr class="border-b hover:bg-gray-50">
-              <td class="py-3 px-4 font-bold">2</td>
-              <td class="py-3 px-4">Ishita Mehra</td>
-              <td class="py-3 px-4">Intermediate</td>
-              <td class="py-3 px-4">2800</td>
-              <td class="py-3 px-4">🔥 5 days</td>
-            </tr>
-            <tr class="border-b hover:bg-gray-50">
-              <td class="py-3 px-4 font-bold">3</td>
-              <td class="py-3 px-4">Rohan Verma</td>
-              <td class="py-3 px-4">Beginner</td>
-              <td class="py-3 px-4">2100</td>
-              <td class="py-3 px-4">🔥 3 days</td>
-            </tr>
-            <tr class="hover:bg-gray-50">
-              <td class="py-3 px-4 font-bold">4</td>
-              <td class="py-3 px-4">Priya Nair</td>
-              <td class="py-3 px-4">Intermediate</td>
-              <td class="py-3 px-4">1900</td>
-              <td class="py-3 px-4">🔥 2 days</td>
-            </tr>
+          <tbody id="leaderboard-body">
+            <tr><td colspan="5" class="py-4 text-center text-gray-500">Loading leaderboard...</td></tr>
           </tbody>
         </table>
       </div>
@@ -117,53 +92,147 @@
   </div>
 
   <script>
-    const users = ['Aarav Sharma', 'Ishita Mehra', 'Rohan Verma', 'Priya Nair'];
-    const xp = [3200, 2800, 2100, 1900];
+    async function loadLeaderboard() {
+      let leaderboardData = [];
 
-    // Bar Chart
-    const ctxBar = document.getElementById('xpChart').getContext('2d');
-    new Chart(ctxBar, {
-      type: 'bar',
-      data: {
-        labels: users,
-        datasets: [{
-          label: 'XP Points',
-          data: xp,
-          backgroundColor: ['#3b82f6','#60a5fa','#93c5fd','#bfdbfe'],
-          borderRadius: 8
-        }]
-      },
-      options: {
-        responsive: true,
-        plugins: {
-          legend: { display: false }
+      try {
+        const { data: profiles } = await sb.from('profiles').select('id, username');
+        const { data: sessions } = await sb.from('sessions').select('user_id, score, created_at');
+
+        if (profiles && profiles.length > 0) {
+          const userMap = {};
+          profiles.forEach(p => {
+            userMap[p.id] = { username: p.username || 'Learner', sessionCount: 0, scoresSum: 0, dates: [] };
+          });
+
+          if (sessions) {
+            sessions.forEach(s => {
+              if (userMap[s.user_id]) {
+                userMap[s.user_id].sessionCount++;
+                userMap[s.user_id].scoresSum += (s.score || 0);
+                if (s.created_at) userMap[s.user_id].dates.push(s.created_at);
+              }
+            });
+          }
+
+          leaderboardData = Object.values(userMap).map(u => {
+            const xp = Math.max(100, u.sessionCount * 50);
+            const level = u.sessionCount >= 30 ? 'Advanced' : u.sessionCount >= 10 ? 'Intermediate' : 'Beginner';
+            const streak = calculateStreakFromDates(u.dates);
+            return { name: u.username, xp, level, streak };
+          });
+        }
+      } catch (e) {
+        console.warn("Error fetching Supabase leaderboard:", e);
+      }
+
+      // Fallback/benchmark data if Supabase profiles are sparse
+      if (leaderboardData.length < 3) {
+        const defaults = [
+          { name: 'Aarav Sharma', xp: 3200, level: 'Advanced', streak: 7 },
+          { name: 'FluentMe Coach', xp: 2800, level: 'Intermediate', streak: 5 },
+          { name: 'Rohan Verma', xp: 2100, level: 'Beginner', streak: 3 },
+          { name: 'Priya Nair', xp: 1900, level: 'Intermediate', streak: 2 }
+        ];
+        leaderboardData = [...leaderboardData, ...defaults.slice(leaderboardData.length)];
+      }
+
+      // Sort descending by XP
+      leaderboardData.sort((a, b) => b.xp - a.xp);
+
+      // Render Top 3 Cards
+      const top1 = leaderboardData[0] || { name: '—', level: '—', xp: 0 };
+      const top2 = leaderboardData[1] || { name: '—', level: '—', xp: 0 };
+      const top3 = leaderboardData[2] || { name: '—', level: '—', xp: 0 };
+
+      document.getElementById('top1-name').textContent = top1.name;
+      document.getElementById('top1-meta').textContent = `${top1.level} • ${top1.xp} XP`;
+      document.getElementById('top2-name').textContent = top2.name;
+      document.getElementById('top2-meta').textContent = `${top2.level} • ${top2.xp} XP`;
+      document.getElementById('top3-name').textContent = top3.name;
+      document.getElementById('top3-meta').textContent = `${top3.level} • ${top3.xp} XP`;
+
+      // Render Table
+      const tbody = document.getElementById('leaderboard-body');
+      tbody.innerHTML = leaderboardData.map((item, idx) => `
+        <tr class="border-b hover:bg-gray-50">
+          <td class="py-3 px-4 font-bold">${idx + 1}</td>
+          <td class="py-3 px-4">${item.name}</td>
+          <td class="py-3 px-4">${item.level}</td>
+          <td class="py-3 px-4">${item.xp}</td>
+          <td class="py-3 px-4">🔥 ${item.streak} days</td>
+        </tr>
+      `).join("");
+
+      // Charts
+      const users = leaderboardData.slice(0, 5).map(d => d.name);
+      const xps = leaderboardData.slice(0, 5).map(d => d.xp);
+
+      const ctxBar = document.getElementById('xpChart').getContext('2d');
+      new Chart(ctxBar, {
+        type: 'bar',
+        data: {
+          labels: users,
+          datasets: [{
+            label: 'XP Points',
+            data: xps,
+            backgroundColor: ['#3b82f6','#60a5fa','#93c5fd','#bfdbfe','#cbd5e1'],
+            borderRadius: 8
+          }]
         },
-        scales: {
-          y: { beginAtZero: true, grid: { drawBorder: false } },
-          x: { grid: { display: false } }
+        options: {
+          responsive: true,
+          plugins: { legend: { display: false } },
+          scales: {
+            y: { beginAtZero: true, grid: { drawBorder: false } },
+            x: { grid: { display: false } }
+          }
         }
-      }
-    });
+      });
 
-    // Pie Chart
-    const ctxPie = document.getElementById('xpPieChart').getContext('2d');
-    new Chart(ctxPie, {
-      type: 'pie',
-      data: {
-        labels: users,
-        datasets: [{
-          data: xp,
-          backgroundColor: ['#2563eb','#3b82f6','#60a5fa','#93c5fd'],
-          borderWidth: 2
-        }]
-      },
-      options: {
-        responsive: true,
-        plugins: {
-          legend: { position: 'bottom' }
+      const ctxPie = document.getElementById('xpPieChart').getContext('2d');
+      new Chart(ctxPie, {
+        type: 'pie',
+        data: {
+          labels: users,
+          datasets: [{
+            data: xps,
+            backgroundColor: ['#2563eb','#3b82f6','#60a5fa','#93c5fd','#cbd5e1'],
+            borderWidth: 2
+          }]
+        },
+        options: {
+          responsive: true,
+          plugins: { legend: { position: 'bottom' } }
+        }
+      });
+    }
+
+    function calculateStreakFromDates(dateStrings) {
+      if (!dateStrings || dateStrings.length === 0) return 1;
+      const dates = [...new Set(dateStrings.map(s => new Date(s).toDateString()))];
+      const sortedDates = dates.map(d => new Date(d)).sort((a, b) => b - a);
+
+      let streak = 0;
+      let cursor = new Date();
+      cursor.setHours(0, 0, 0, 0);
+
+      for (let i = 0; i < sortedDates.length; i++) {
+        const sessionDate = new Date(sortedDates[i]);
+        sessionDate.setHours(0, 0, 0, 0);
+        const diffDays = Math.round((cursor - sessionDate) / (1000 * 60 * 60 * 24));
+
+        if (diffDays === 0 || diffDays === 1) {
+          streak++;
+          cursor = sessionDate;
+        } else {
+          break;
         }
       }
-    });
+      return Math.max(1, streak);
+    }
+
+    loadLeaderboard();
   </script>
 </body>
 </html>
