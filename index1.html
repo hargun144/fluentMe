@@ -322,7 +322,7 @@
             const user = session.user;
 
             // Get profile (username)
-            const { data: profile, error: profileError } = await sb
+            const { data: profile } = await sb
                 .from('profiles')
                 .select('username')
                 .eq('id', user.id)
@@ -333,7 +333,7 @@
             document.getElementById('profile-img').src =
                 `https://placehold.co/100x100/A0B3D9/ffffff?text=${encodeURIComponent(username[0].toUpperCase())}`;
 
-            // Get all sessions for this user from Supabase
+            // Get all sessions for this user from Supabase (Single Source of Truth)
             const { data: sessions, error: sessionsError } = await sb
                 .from('sessions')
                 .select('*')
@@ -378,7 +378,7 @@
             const level = sessions.length >= 30 ? 'Advanced' : sessions.length >= 10 ? 'Intermediate' : 'Beginner';
             document.getElementById('user-level').textContent = level;
 
-            // 3. Sessions This Week: exactly within past 7 days (7 * 24h)
+            // 3. Sessions This Week: strictly within past 7 days (7 * 24 * 60 * 60 * 1000)
             const oneWeekAgoMs = Date.now() - (7 * 24 * 60 * 60 * 1000);
             const weekSessions = sessions.filter(s => new Date(s.created_at).getTime() >= oneWeekAgoMs);
             const weeklyCount = weekSessions.length;
@@ -392,10 +392,17 @@
             document.getElementById('avg-score-value').textContent = avgScore;
             document.getElementById('avg-score-circle').style.setProperty('--progress', Math.min(100, avgScore) + '%');
 
-            // 5. Time Spent: exact sum of recorded duration seconds converted to minutes
+            // 5. Time Spent: exact sum of recorded duration_seconds across all sessions
             const totalSeconds = sessions.reduce((sum, s) => sum + (Number(s.duration_seconds) || 0), 0);
-            const totalMinutes = Math.round(totalSeconds / 60);
-            document.getElementById('time-spent-value').textContent = totalMinutes;
+            
+            // Format time spent accurately without forced rounding floor/ceil issues
+            let displayMinsText = "0";
+            if (totalSeconds > 0 && totalSeconds < 60) {
+                displayMinsText = "< 1";
+            } else if (totalSeconds >= 60) {
+                displayMinsText = Math.round(totalSeconds / 60).toString();
+            }
+            document.getElementById('time-spent-value').textContent = displayMinsText;
 
             // 6. Recent Activity: last 3 sessions
             const recent = sessions.slice(0, 3);
@@ -412,13 +419,16 @@
                 </li>
             `).join('');
 
-            // 7. Dynamic Achievements evaluation
-            renderAchievements(sessions, streak, totalMinutes);
+            // 7. Dynamic Achievements: evaluate against EXACT same totalSeconds single source of truth
+            renderAchievements(sessions, streak, totalSeconds);
         }
 
-        function renderAchievements(sessions, streak, totalMinutes) {
+        function renderAchievements(sessions, streak, totalSeconds) {
             const container = document.getElementById('achievements-container');
             const maxScore = sessions.reduce((max, s) => Math.max(max, Number(s.score) || 0), 0);
+
+            // Single Source of Truth for 15+ Minutes: exact 900 seconds (15 * 60)
+            const required15MinSeconds = 15 * 60; // 900s
 
             const badges = [
                 {
@@ -458,25 +468,18 @@
                     title: 'Dedicated Speaker',
                     icon: 'fas fa-clock',
                     color: 'text-green-500',
-                    unlocked: totalMinutes >= 15,
+                    unlocked: totalSeconds >= required15MinSeconds,
                     desc: 'Practiced for 15+ minutes'
                 }
             ];
 
-            const earnedBadges = badges.filter(b => b.unlocked);
-
-            if (earnedBadges.length === 0) {
-                container.innerHTML = '<p class="text-gray-500 text-sm">Complete practice sessions to unlock achievement badges!</p>';
-                return;
-            }
-
             container.innerHTML = `
                 <div class="grid grid-cols-2 sm:grid-cols-3 gap-4">
                     ${badges.map(b => `
-                        <div class="flex flex-col items-center text-center p-3 bg-gray-50 rounded-xl transition ${b.unlocked ? 'opacity-100 shadow-sm border border-gray-200' : 'opacity-30 grayscale'}">
-                            <i class="${b.icon} text-3xl ${b.color} mb-2"></i>
-                            <span class="text-sm font-semibold text-gray-800">${b.title}</span>
-                            <span class="text-xs text-gray-500 mt-1">${b.unlocked ? 'Unlocked' : b.desc}</span>
+                        <div class="flex flex-col items-center text-center p-3 bg-gray-50 rounded-xl transition ${b.unlocked ? 'opacity-100 shadow-sm border border-gray-200' : 'opacity-35 grayscale'}">
+                            <i class="${b.icon} text-3xl ${b.unlocked ? b.color : 'text-gray-400'} mb-2"></i>
+                            <span class="text-sm font-semibold ${b.unlocked ? 'text-gray-800' : 'text-gray-500'}">${b.title}</span>
+                            <span class="text-xs ${b.unlocked ? 'text-green-600 font-medium' : 'text-gray-400'} mt-1">${b.unlocked ? 'Unlocked' : b.desc}</span>
                         </div>
                     `).join('')}
                 </div>
